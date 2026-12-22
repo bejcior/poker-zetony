@@ -119,7 +119,7 @@ input[type="range"] { padding: 0; background: none; box-shadow: none; accent-col
 .narrow.center { flex: 1; align-content: center; justify-items: start; }
 .block { margin-top: .75rem; }
 .block > button { width: 100%; }
-.block > input + button { margin-top: .75rem; }
+.block:not(.inline) > input + button { margin-top: .75rem; }
 .block > button + button { margin-top: .5rem; }
 .block > p { margin: .6rem 0; }
 .settings { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; margin: .9rem 0; }
