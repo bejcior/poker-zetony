@@ -1,0 +1,9 @@
+{
+  "name": "poker-zetony",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test testy/*.test.js",
+    "start": "npx --yes http-server . -p 8080 -c-1"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "rules": {
+    "tables": {
+      "$code": {
+        ".read": "auth != null",
+        "state": {
+          ".write": "auth != null && newData.exists() && (!data.exists() || data.parent().child('members').child(auth.uid).exists() || data.child('at').val() < now - 172800000)",
+          ".validate": "newData.hasChildren(['json', 'at'])",
+          "json": { ".validate": "newData.isString() && newData.val().length < 200000" },
+          "at": { ".validate": "newData.val() <= now && newData.val() > now - 60000" },
+          "$other": { ".validate": false }
+        },
+        "members": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid",
+            ".validate": "newData.val() === true"
+          }
+        },
+        "online": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid",
+            ".validate": "newData.val() === true"
+          }
+        }
+      }
+    }
+  }
+}

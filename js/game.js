@@ -1,0 +1,501 @@
+// Zasady gry: licytacja, blindy, pule boczne, cofanie ruchów.
+// Ten plik nie wie nic o ekranie ani o sieci. Dostaje stan i akcję, zwraca nowy stan.
+
+export const MAX_PLAYERS = 10;
+export const STREETS = ['preflop', 'flop', 'turn', 'river'];
+
+const UNDO_LIMIT = 15;
+const LOG_LIMIT = 80;
+
+export class GameError extends Error {}
+
+// ---------- Tworzenie stołu ----------
+
+export function createTable({ code, hostName, uid = null, settings }) {
+  const state = {
+    code,
+    hostId: null,
+    settings: checkSettings(settings),
+    phase: 'lobby', // lobby | betting | showdown | done
+    players: [],
+    dealerId: null,
+    handNo: 0,
+    hand: null,
+    log: [],
+    undo: [],
+    nextPlayer: 1,
+    nextLog: 1,
+  };
+  if (hostName) state.hostId = addPlayer(state, hostName, uid).id;
+  return state;
+}
+
+function checkSettings({ stack, sb, bb, buyIn }) {
+  const chips = [stack, sb, bb];
+  if (chips.some((n) => !Number.isInteger(n) || n < 1 || n > 10_000_000)) {
+    throw new GameError('Żetony i blindy muszą być liczbami całkowitymi większymi od zera.');
+  }
+  if (sb > bb) throw new GameError('Small blind nie może być większy niż big blind.');
+  if (stack < bb) throw new GameError('Żetonów na start musi wystarczyć na big blind.');
+  if (!Number.isFinite(buyIn) || buyIn < 0 || buyIn > 1_000_000) {
+    throw new GameError('Podaj wpisowe jako liczbę, np. 20. Zero wyłącza przeliczanie na złotówki.');
+  }
+  return { stack, sb, bb, buyIn };
+}
+
+function addPlayer(state, rawName, uid) {
+  const name = String(rawName ?? '').trim().slice(0, 16);
+  if (!name) throw new GameError('Wpisz nick.');
+  if (state.players.length >= MAX_PLAYERS) {
+    throw new GameError(`Przy stole jest już ${MAX_PLAYERS} graczy.`);
+  }
+  if (findByName(state, name)) throw new GameError(`Nick „${name}” jest już zajęty.`);
+
+  const player = {
+    id: `p${state.nextPlayer++}`,
+    name,
+    uid,
+    stack: state.settings.stack,
+    invested: state.settings.stack, // wszystkie żetony, które gracz wykupił
+    away: false,
+  };
+  state.players.push(player);
+  return player;
+}
+
+// ---------- Odczyt stanu ----------
+
+export const findPlayer = (state, id) => state.players.find((p) => p.id === id);
+
+export const findByName = (state, name) => {
+  const wanted = name.trim().toLocaleLowerCase('pl');
+  return state.players.find((p) => p.name.toLocaleLowerCase('pl') === wanted);
+};
+
+export const isLive = (state, id) => {
+  const seat = state.hand?.seats[id];
+  return Boolean(seat && !seat.folded);
+};
+
+export const potTotal = (state) =>
+  state.hand ? Object.values(state.hand.seats).reduce((sum, seat) => sum + seat.total, 0) : 0;
+
+const readyPlayers = (state) => state.players.filter((p) => !p.away && p.stack > 0);
+const liveIds = (state) => state.hand.order.filter((id) => isLive(state, id));
+const canAct = (state, id) => isLive(state, id) && findPlayer(state, id).stack > 0;
+
+export const canStartHand = (state) =>
+  (state.phase === 'lobby' || state.phase === 'done') && readyPlayers(state).length >= 2;
+
+// Stawka, którą gracz musi wyrównać. Gdy wszyscy inni są all-in,
+// liczy się to, co naprawdę postawili, a nie pełny big blind.
+function betToMatch(state, id) {
+  const others = liveIds(state).filter((other) => other !== id);
+  if (others.some((other) => canAct(state, other))) return state.hand.currentBet;
+  return Math.max(0, ...others.map((other) => state.hand.seats[other].bet));
+}
+
+function needsAction(state, id) {
+  if (!canAct(state, id)) return false;
+  const seat = state.hand.seats[id];
+  if (seat.bet < betToMatch(state, id)) return true;
+  const someoneCanAnswer = liveIds(state).some((other) => other !== id && canAct(state, other));
+  return !seat.acted && someoneCanAnswer;
+}
+
+// Co gracz może teraz zrobić i za ile.
+export function legalActions(state, id) {
+  if (state.phase !== 'betting' || state.hand.toAct !== id) return null;
+  const { hand } = state;
+  const player = findPlayer(state, id);
+  const seat = hand.seats[id];
+  const toCall = Math.max(0, betToMatch(state, id) - seat.bet);
+  const max = seat.bet + player.stack;
+
+  const opponentHasChips = liveIds(state).some((other) => other !== id && canAct(state, other));
+  // Niepełne all-in nie otwiera ponownie licytacji komuś, kto już zagrał.
+  const bettingOpen = !seat.acted || hand.currentBet - seat.bet >= hand.minRaise;
+  const canRaise = opponentHasChips && bettingOpen && max > hand.currentBet;
+
+  return {
+    toCall: Math.min(toCall, player.stack),
+    canCheck: toCall === 0,
+    canRaise,
+    minRaiseTo: Math.min(hand.currentBet + hand.minRaise, max),
+    maxRaiseTo: max,
+    canAllIn: canRaise || toCall >= player.stack,
+  };
+}
+
+// Dzieli wpłaty na pulę główną i pule boczne.
+export function buildPots(state) {
+  const seats = state.hand.order.map((id) => ({ id, ...state.hand.seats[id] }));
+  const live = seats.filter((seat) => !seat.folded);
+  const levels = [...new Set(live.map((seat) => seat.total))].filter(Boolean).sort((a, b) => a - b);
+  const pots = [];
+  let previous = 0;
+
+  for (const [index, level] of levels.entries()) {
+    const isLast = index === levels.length - 1;
+    const cap = isLast ? Infinity : level;
+    const amount = seats.reduce(
+      (sum, seat) => sum + Math.max(0, Math.min(seat.total, cap) - previous), 0);
+    const eligible = live.filter((seat) => seat.total >= level).map((seat) => seat.id);
+    pots.push({ amount, eligible });
+    previous = level;
+  }
+  return pots;
+}
+
+// ---------- Akcje ----------
+
+const handlers = {
+  join, claimSeat, removePlayer, movePlayer, setAway, setSettings,
+  start: startHand, act, award, rebuy, correct, undo,
+};
+
+// Akcje, które da się cofnąć.
+const UNDOABLE = new Set(['start', 'act', 'award', 'rebuy', 'correct']);
+
+export function applyAction(current, action) {
+  const handler = handlers[action.type];
+  if (!handler) throw new GameError('Nieznana akcja.');
+  const state = structuredClone(current);
+  if (UNDOABLE.has(action.type)) saveForUndo(state);
+  handler(state, action);
+  return state;
+}
+
+function join(state, { name, uid = null, by }) {
+  if (uid === null) requireHost(state, by);
+  if (uid && state.players.some((p) => p.uid === uid)) return;
+  const player = addPlayer(state, name, uid);
+  state.hostId ??= player.id;
+  addLog(state, `${player.name}: dosiada się do stołu`);
+}
+
+// Powrót na swoje miejsce z innego telefonu lub przeglądarki.
+function claimSeat(state, { playerId, uid }) {
+  const player = requirePlayer(state, playerId);
+  if (state.players.some((p) => p.uid === uid)) {
+    throw new GameError('Masz już miejsce przy tym stole.');
+  }
+  player.uid = uid;
+  addLog(state, `${player.name}: wraca z innego urządzenia`);
+}
+
+function removePlayer(state, { playerId, by }) {
+  requireHost(state, by);
+  if (state.phase !== 'lobby') throw new GameError('Graczy można usuwać tylko przed pierwszym rozdaniem.');
+  if (playerId === state.hostId && by !== null) throw new GameError('Gospodarz nie może usunąć siebie.');
+  state.players = state.players.filter((p) => p.id !== playerId);
+}
+
+function movePlayer(state, { playerId, by }) {
+  requireHost(state, by);
+  const index = state.players.findIndex((p) => p.id === playerId);
+  if (index < 0) throw new GameError('Nie ma takiego gracza.');
+  const [player] = state.players.splice(index, 1);
+  // Z pierwszego miejsca gracz wędruje na koniec listy.
+  state.players.splice(index === 0 ? state.players.length : index - 1, 0, player);
+}
+
+function setAway(state, { playerId, away, by }) {
+  requireSelfOrHost(state, by, playerId);
+  const player = requirePlayer(state, playerId);
+  player.away = Boolean(away);
+  addLog(state, `${player.name}: ${away ? 'robi przerwę' : 'wraca do gry'}`);
+}
+
+function setSettings(state, { settings, by }) {
+  requireHost(state, by);
+  const next = checkSettings(settings);
+  const inLobby = state.phase === 'lobby';
+  if (!inLobby && (next.stack !== state.settings.stack || next.buyIn !== state.settings.buyIn)) {
+    throw new GameError('Po rozpoczęciu gry można zmieniać tylko blindy.');
+  }
+  state.settings = next;
+  if (inLobby) {
+    for (const player of state.players) player.stack = player.invested = next.stack;
+  } else {
+    addLog(state, `Blindy od następnego rozdania: ${next.sb}/${next.bb}`);
+  }
+}
+
+function startHand(state) {
+  if (state.phase === 'betting' || state.phase === 'showdown') {
+    throw new GameError('To rozdanie jeszcze trwa.');
+  }
+  const ready = readyPlayers(state);
+  if (ready.length < 2) throw new GameError('Do gry potrzeba co najmniej dwóch graczy z żetonami.');
+
+  const { sb, bb } = state.settings;
+  state.dealerId = nextDealer(state);
+  state.handNo += 1;
+  state.phase = 'betting';
+  state.hand = {
+    order: ready.map((p) => p.id),
+    seats: Object.fromEntries(
+      ready.map((p) => [p.id, { bet: 0, total: 0, folded: false, acted: false }])),
+    street: 0,
+    currentBet: bb,
+    minRaise: bb,
+    bb,
+    toAct: null,
+    result: null,
+  };
+  addLog(state, `Rozdanie ${state.handNo}`, 'hand');
+
+  // We dwóch dealer płaci small blind i zaczyna przed flopem.
+  const { order } = state.hand;
+  const dealer = order.indexOf(state.dealerId);
+  const sbSeat = order.length === 2 ? dealer : (dealer + 1) % order.length;
+  const bbSeat = (sbSeat + 1) % order.length;
+  state.hand.sbId = order[sbSeat];
+  state.hand.bbId = order[bbSeat];
+  const paidSb = putChips(state, order[sbSeat], sb);
+  const paidBb = putChips(state, order[bbSeat], bb);
+  addLog(state, `${findPlayer(state, order[sbSeat]).name}: small blind ${paidSb}`);
+  addLog(state, `${findPlayer(state, order[bbSeat]).name}: big blind ${paidBb}`);
+
+  passTurn(state, order[bbSeat]);
+}
+
+function nextDealer(state) {
+  const ready = readyPlayers(state);
+  const from = state.players.findIndex((p) => p.id === state.dealerId);
+  if (from < 0) return ready[0].id;
+  for (let step = 1; step <= state.players.length; step++) {
+    const candidate = state.players[(from + step) % state.players.length];
+    if (ready.includes(candidate)) return candidate.id;
+  }
+  return ready[0].id;
+}
+
+function act(state, { playerId, move, amount, by }) {
+  requireSelfOrHost(state, by, playerId);
+  const legal = legalActions(state, playerId);
+  if (!legal) throw new GameError('Teraz ruch ma ktoś inny.');
+
+  const player = findPlayer(state, playerId);
+  const seat = state.hand.seats[playerId];
+
+  if (move === 'fold') {
+    seat.folded = true;
+    addLog(state, `${player.name}: pas`);
+  } else if (move === 'check') {
+    if (!legal.canCheck) throw new GameError(`Trzeba dołożyć ${legal.toCall}.`);
+    addLog(state, `${player.name}: czeka`);
+  } else if (move === 'call') {
+    if (legal.canCheck) throw new GameError('Nie ma czego sprawdzać.');
+    const paid = putChips(state, playerId, legal.toCall);
+    addLog(state, `${player.name}: sprawdza ${paid}${player.stack === 0 ? ' (all-in)' : ''}`);
+  } else if (move === 'raise') {
+    raiseTo(state, player, seat, legal, amount);
+  } else {
+    throw new GameError('Nieznany ruch.');
+  }
+
+  seat.acted = true;
+  passTurn(state, playerId);
+}
+
+function raiseTo(state, player, seat, legal, amount) {
+  const { hand } = state;
+  if (!legal.canRaise) throw new GameError('W tej chwili nie można podbić.');
+  if (!Number.isInteger(amount)) throw new GameError('Kwota musi być liczbą całkowitą.');
+  if (amount > legal.maxRaiseTo) throw new GameError(`Masz żetonów najwyżej na ${legal.maxRaiseTo}.`);
+  if (amount < legal.minRaiseTo) throw new GameError(`Najmniejsza stawka to ${legal.minRaiseTo}.`);
+
+  const opening = hand.currentBet === 0;
+  const raiseSize = amount - hand.currentBet;
+  putChips(state, player.id, amount - seat.bet);
+  hand.minRaise = Math.max(hand.minRaise, raiseSize);
+  hand.currentBet = amount;
+  const suffix = player.stack === 0 ? ' (all-in)' : '';
+  addLog(state, `${player.name}: ${opening ? 'stawia' : 'podbija do'} ${amount}${suffix}`);
+}
+
+function putChips(state, id, amount) {
+  const player = findPlayer(state, id);
+  const seat = state.hand.seats[id];
+  const paid = Math.min(amount, player.stack);
+  player.stack -= paid;
+  seat.bet += paid;
+  seat.total += paid;
+  return paid;
+}
+
+// Szuka następnego gracza. Jeśli nikt nie musi już zagrać, kończy rundę.
+function passTurn(state, fromId) {
+  const { hand } = state;
+  if (liveIds(state).length === 1) return finishWithoutShowdown(state);
+
+  const next = nextToAct(state, fromId);
+  if (next) {
+    hand.toAct = next;
+    return;
+  }
+
+  hand.toAct = null;
+  const playersWithChips = liveIds(state).filter((id) => canAct(state, id)).length;
+  if (hand.street === STREETS.length - 1 || playersWithChips <= 1) return openShowdown(state);
+
+  hand.street += 1;
+  hand.currentBet = 0;
+  hand.minRaise = hand.bb;
+  for (const seat of Object.values(hand.seats)) {
+    seat.bet = 0;
+    seat.acted = false;
+  }
+  addLog(state, `${capitalize(STREETS[hand.street])}, w puli ${potTotal(state)}`, 'street');
+  hand.toAct = nextToAct(state, state.dealerId);
+}
+
+function nextToAct(state, fromId) {
+  const { order } = state.hand;
+  const from = order.indexOf(fromId);
+  for (let step = 1; step <= order.length; step++) {
+    const id = order[(from + step) % order.length];
+    if (needsAction(state, id)) return id;
+  }
+  return null;
+}
+
+function finishWithoutShowdown(state) {
+  const [winnerId] = liveIds(state);
+  returnUncalled(state);
+  payOut(state, [{ amount: potTotal(state), winners: [winnerId] }]);
+}
+
+function openShowdown(state) {
+  returnUncalled(state);
+  state.phase = 'showdown';
+  state.hand.toAct = null;
+  state.hand.pots = buildPots(state);
+  addLog(state, 'Wykładamy karty', 'street');
+}
+
+// Nadwyżka, której nikt nie sprawdził, wraca do gracza.
+function returnUncalled(state) {
+  const seats = Object.entries(state.hand.seats).sort(([, a], [, b]) => b.total - a.total);
+  const [[topId, top], [, second]] = seats;
+  const extra = top.total - second.total;
+  if (extra === 0 || top.folded) return;
+  top.total -= extra;
+  top.bet = Math.max(0, top.bet - extra);
+  const player = findPlayer(state, topId);
+  player.stack += extra;
+  addLog(state, `${player.name}: wraca ${extra}, nikt nie sprawdził`);
+}
+
+// winners: lista zwycięzców dla każdej puli, np. [['p1'], ['p2', 'p3']]
+function award(state, { winners }) {
+  if (state.phase !== 'showdown') throw new GameError('Ta pula została już rozdana.');
+  const payouts = state.hand.pots.map((pot, index) => {
+    const chosen = pot.eligible.length === 1 ? pot.eligible : (winners?.[index] ?? []);
+    if (chosen.length === 0) throw new GameError('Wskaż zwycięzcę każdej puli.');
+    if (chosen.some((id) => !pot.eligible.includes(id))) {
+      throw new GameError('Ten gracz nie gra o tę pulę.');
+    }
+    return { amount: pot.amount, winners: [...new Set(chosen)] };
+  });
+  payOut(state, payouts);
+}
+
+function payOut(state, payouts) {
+  const { order } = state.hand;
+  const dealer = order.indexOf(state.dealerId);
+  const distance = (id) => (order.indexOf(id) - dealer - 1 + order.length) % order.length;
+  const won = {};
+
+  for (const { amount, winners } of payouts) {
+    const share = Math.floor(amount / winners.length);
+    let oddChips = amount % winners.length;
+    // Niepodzielne żetony dostają gracze najbliżej na lewo od dealera.
+    for (const id of [...winners].sort((a, b) => distance(a) - distance(b))) {
+      won[id] = (won[id] ?? 0) + share + (oddChips-- > 0 ? 1 : 0);
+    }
+  }
+  for (const [id, amount] of Object.entries(won)) {
+    const player = findPlayer(state, id);
+    player.stack += amount;
+    addLog(state, `${player.name}: wygrywa ${amount}`, 'win');
+  }
+  state.hand.result = won;
+  state.hand.toAct = null;
+  state.phase = 'done';
+}
+
+function rebuy(state, { playerId, amount, by }) {
+  requireHost(state, by);
+  const player = requirePlayer(state, playerId);
+  requireOutsideHand(state, playerId);
+  if (!Number.isInteger(amount) || amount < 1) throw new GameError('Podaj liczbę żetonów większą od zera.');
+  player.stack += amount;
+  player.invested += amount;
+  addLog(state, `${player.name}: dokupuje ${amount}`);
+}
+
+function correct(state, { playerId, stack, by }) {
+  requireHost(state, by);
+  const player = requirePlayer(state, playerId);
+  requireOutsideHand(state, playerId);
+  if (!Number.isInteger(stack) || stack < 0) throw new GameError('Stan żetonów nie może być ujemny.');
+  addLog(state, `${player.name}: poprawka z ${player.stack} na ${stack}`);
+  player.stack = stack;
+}
+
+// ---------- Cofanie ----------
+
+function saveForUndo(state) {
+  const { phase, players, dealerId, handNo, hand, nextLog } = state;
+  state.undo.push(structuredClone({ phase, players, dealerId, handNo, hand, nextLog }));
+  if (state.undo.length > UNDO_LIMIT) state.undo.shift();
+}
+
+function undo(state, { by }) {
+  requireHost(state, by);
+  const saved = state.undo.pop();
+  if (!saved) throw new GameError('Nie ma już czego cofać.');
+
+  // Cofamy tylko żetony. Kto w międzyczasie się dosiadł, zostaje przy stole.
+  for (const player of state.players) {
+    const before = saved.players.find((p) => p.id === player.id);
+    if (before) Object.assign(player, { stack: before.stack, invested: before.invested });
+  }
+  const { phase, dealerId, handNo, hand } = saved;
+  Object.assign(state, { phase, dealerId, handNo, hand });
+  state.log = state.log.filter((entry) => entry.id < saved.nextLog);
+}
+
+// ---------- Pomocnicze ----------
+
+function requirePlayer(state, id) {
+  const player = findPlayer(state, id);
+  if (!player) throw new GameError('Nie ma takiego gracza.');
+  return player;
+}
+
+function requireHost(state, by) {
+  // by === null oznacza grę na jednym telefonie, gdzie wszystko klika jedna osoba.
+  if (by !== null && by !== state.hostId) throw new GameError('To może zrobić tylko gospodarz.');
+}
+
+function requireSelfOrHost(state, by, playerId) {
+  if (by !== playerId) requireHost(state, by);
+}
+
+function requireOutsideHand(state, playerId) {
+  const handRunning = state.phase === 'betting' || state.phase === 'showdown';
+  if (handRunning && isLive(state, playerId)) {
+    throw new GameError('Ten gracz jest w trakcie rozdania. Zrób to po jego zakończeniu.');
+  }
+}
+
+function addLog(state, text, kind = 'move') {
+  state.log.push({ id: state.nextLog++, text, kind });
+  if (state.log.length > LOG_LIMIT) state.log.shift();
+}
+
+const capitalize = (text) => text[0].toUpperCase() + text.slice(1);
