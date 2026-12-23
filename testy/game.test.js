@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyAction, buildPots, createTable, findPlayer, legalActions, potTotal } from '../js/game.js';
+import { currentLevel, MODES, modeSettings } from '../js/modes.js';
 
 const settings = { stack: 1000, sb: 5, bb: 10, buyIn: 20 };
 
@@ -11,6 +12,7 @@ function table(stacks, custom = settings) {
   return applyAction(state, { type: 'start' });
 }
 
+const withMode = (variant, extra) => ({ ...modeSettings(variant), ...extra });
 const move = (state, name, amount) =>
   applyAction(state, { type: 'act', playerId: state.hand.toAct, move: name, amount, by: null });
 const moves = (state, ...list) => list.reduce((s, m) => (Array.isArray(m) ? move(s, ...m) : move(s, m)), state);
@@ -49,7 +51,7 @@ test('minimalne podbicie rośnie razem ze stawką', () => {
   let s = move(table([1000, 1000, 1000]), 'raise', 40);
   assert.equal(legalActions(s, 'p2').minRaiseTo, 70);
   assert.throws(() => move(s, 'raise', 60), /70/);
-  assert.throws(() => move(s, 'raise', 5000), /najwyżej/);
+  assert.throws(() => move(s, 'raise', 5000), /Największa/);
   assert.throws(() => move(s, 'check'), /dołożyć/);
 });
 
@@ -125,14 +127,77 @@ test('dokupienie tylko poza rozdaniem', () => {
   assert.equal(findPlayer(s, 'p1').invested, 1500);
 });
 
-test('5000 losowych rozdań: żetony nigdy nie giną', () => {
+test('pot limit: najwyżej tyle, ile jest w puli po sprawdzeniu', () => {
+  const s = table([1000, 1000, 1000], withMode('omaha'));
+  const legal = legalActions(s, 'p1');
+  assert.equal(legal.maxRaiseTo, 35); // 10 do sprawdzenia + 25 w puli
+  assert.equal(legal.canRaiseAllIn, false);
+  assert.throws(() => move(s, 'raise', 36), /35/);
+});
+
+test('stałe stawki: jedna kwota, cztery zakłady w rundzie, potem podwójne', () => {
+  let s = table([1000, 1000, 1000], withMode('fixedLimit'));
+  s = moves(s, ['raise', 20], ['raise', 30], ['raise', 40]);
+  assert.equal(legalActions(s, 'p1').canRaise, false);
+  s = moves(s, 'call', 'call');
+  assert.equal(legalActions(s, 'p2').minRaiseTo, 10);
+  s = moves(s, 'check', 'check', 'check');
+  const turn = legalActions(s, 'p2');
+  assert.deepEqual([turn.minRaiseTo, turn.maxRaiseTo], [20, 20]);
+});
+
+test('ante trafia do puli, ale nie obniża kwoty sprawdzenia', () => {
+  const s = table([1000, 1000, 1000], withMode('shortDeck'));
+  assert.equal(potTotal(s), 30);
+  assert.equal(legalActions(s, 'p1').toCall, 10);
+});
+
+test('poker dobierany ma dwie rundy licytacji', () => {
+  let s = moves(table([1000, 1000, 1000], withMode('draw')), 'call', 'call', 'check');
+  assert.equal(s.hand.street, 1);
+  s = moves(s, 'check', 'check', 'check');
+  assert.equal(s.phase, 'showdown');
+});
+
+test('w turnieju blindy rosną z czasem', () => {
+  const at = (minutes) => currentLevel(withMode('tournament'), 1000, 1000 + minutes * 60_000);
+  assert.deepEqual([at(0).bb, at(14.9).bb, at(15).bb, at(31).bb], [10, 10, 20, 30]);
+  assert.equal(at(10).next.inMinutes, 5);
+
+  let s = createTable({ code: 'TEST1', settings: withMode('tournament') });
+  for (const name of ['A', 'B']) s = applyAction(s, { type: 'join', name, by: null });
+  s = move(applyAction(s, { type: 'start', now: 1000 }), 'fold');
+  s = applyAction(s, { type: 'start', now: 1000 + 16 * 60_000 });
+  assert.equal(s.hand.rules.bb, 20);
+});
+
+test('zmiana gry w trakcie działa od następnego rozdania', () => {
+  let s = table([1000, 1000, 1000]);
+  s = applyAction(s, { type: 'setSettings', settings: modeSettings('omaha'), by: null });
+  assert.equal(s.hand.rules.limit, 'none');
+  s = applyAction(moves(s, 'fold', 'fold'), { type: 'start' });
+  assert.equal(s.hand.rules.limit, 'pot');
+});
+
+test('stół zapisany przed wprowadzeniem rodzajów gry nadal działa', () => {
+  const s = table([1000, 1000, 1000]);
+  for (const key of ['variant', 'customName', 'ante', 'limit', 'rounds', 'levelMinutes']) delete s.settings[key];
+  s.hand.bb = 10;
+  delete s.hand.rules;
+  delete s.hand.bets;
+  assert.equal(moves(s, 'call', 'call', 'check').hand.street, 1);
+});
+
+test('10 000 losowych rozdań: żetony nigdy nie giną', () => {
   let seed = 7;
   const random = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
 
-  for (let round = 0; round < 500; round++) {
+  for (let round = 0; round < 1000; round++) {
     const start = Array.from({ length: 2 + random(6) }, () => 1 + random(400));
     const total = start.reduce((a, b) => a + b, 0);
-    let s = table(start);
+    const variant = Object.keys(MODES)[round % Object.keys(MODES).length];
+    const custom = variant === 'custom' ? { limit: ['none', 'pot', 'fixed'][random(3)], rounds: 1 + random(6), ante: random(11) } : {};
+    let s = table(start, withMode(variant, custom));
     for (let hand = 0; hand < 10; hand++) {
       for (let guard = 0; s.phase === 'betting'; guard++) {
         assert.ok(guard < 300, 'licytacja się nie kończy');

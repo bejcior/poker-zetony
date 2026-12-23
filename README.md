@@ -1,11 +1,13 @@
 # Żetony
 
-Licznik żetonów do domowego pokera (Texas Hold'em). Karty są prawdziwe, a blindy, licytację i pule liczy telefon.
+Licznik żetonów do domowego pokera. Karty są prawdziwe, a blindy, licytację i pule liczy telefon.
 
 **Strona:** https://bejcior.github.io/poker-zetony/
 
 ## Co potrafi
 
+- rodzaje gry: Texas Hold'em, turniej, Omaha, short deck, Limit Hold'em, pięciokartowy dobierany i własna gra
+- własne zasady: limit podbić, ante, liczba rund licytacji, blindy rosnące z czasem
 - stół na kilka telefonów: dołączanie linkiem, kodem QR albo pięcioznakowym kodem
 - gra na jednym telefonie, bez internetu między graczami
 - kolejka, blindy, dealer, minimalne podbicie, all-in i pule boczne
@@ -34,6 +36,7 @@ Reguły zakładają grę wśród znajomych: kto zna kod stołu, może do niego d
 | Plik | Za co odpowiada |
 | --- | --- |
 | `js/game.js` | zasady gry, bez ekranu i sieci |
+| `js/modes.js` | rodzaje gry i rosnące blindy |
 | `js/settle.js` | rozliczenie wieczoru |
 | `js/store.js` | zapis stołu w telefonie albo w Firebase |
 | `js/views.js`, `js/chips.js` | wygląd ekranów |

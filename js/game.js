@@ -1,8 +1,12 @@
 // Zasady gry: licytacja, blindy, pule boczne, cofanie ruchów.
 // Ten plik nie wie nic o ekranie ani o sieci. Dostaje stan i akcję, zwraca nowy stan.
 
+import { currentLevel, DEFAULT_SETTINGS, gameName, LIMITS, MODES, streetInfo } from './modes.js';
+
 export const MAX_PLAYERS = 10;
-export const STREETS = ['preflop', 'flop', 'turn', 'river'];
+export const MAX_ROUNDS = 6;
+
+const MAX_BETS_PER_ROUND = 4; // przy stałych stawkach: zakład i trzy podbicia
 
 const UNDO_LIMIT = 15;
 const LOG_LIMIT = 80;
@@ -19,6 +23,7 @@ export function createTable({ code, hostName, uid = null, settings }) {
     phase: 'lobby', // lobby | betting | showdown | done
     players: [],
     dealerId: null,
+    clockStart: null, // od kiedy liczy się czas do wzrostu blindów
     handNo: 0,
     hand: null,
     log: [],
@@ -30,17 +35,44 @@ export function createTable({ code, hostName, uid = null, settings }) {
   return state;
 }
 
-function checkSettings({ stack, sb, bb, buyIn }) {
-  const chips = [stack, sb, bb];
-  if (chips.some((n) => !Number.isInteger(n) || n < 1 || n > 10_000_000)) {
+function checkSettings(input) {
+  const settings = { ...DEFAULT_SETTINGS, ...input };
+  const { stack, sb, bb, ante, buyIn, rounds, levelMinutes } = settings;
+  const between = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
+
+  if (!MODES[settings.variant] || !LIMITS[settings.limit]) throw new GameError('Nie ma takiego rodzaju gry.');
+  if (![stack, sb, bb].every((n) => between(n, 1, 10_000_000))) {
     throw new GameError('Żetony i blindy muszą być liczbami całkowitymi większymi od zera.');
   }
   if (sb > bb) throw new GameError('Small blind nie może być większy niż big blind.');
-  if (stack < bb) throw new GameError('Żetonów na start musi wystarczyć na big blind.');
+  if (!between(ante, 0, bb)) throw new GameError('Ante może wynosić od zera do wysokości big blinda.');
+  if (stack < bb + ante) throw new GameError('Żetonów na start musi wystarczyć na big blind i ante.');
+  if (!between(rounds, 1, MAX_ROUNDS)) throw new GameError(`Rund licytacji może być od 1 do ${MAX_ROUNDS}.`);
+  if (!between(levelMinutes, 0, 240)) {
+    throw new GameError('Podaj, co ile minut rosną blindy, najwyżej 240. Zero wyłącza wzrost.');
+  }
   if (!Number.isFinite(buyIn) || buyIn < 0 || buyIn > 1_000_000) {
     throw new GameError('Podaj wpisowe jako liczbę, np. 20. Zero wyłącza przeliczanie na złotówki.');
   }
-  return { stack, sb, bb, buyIn };
+  return {
+    ...settings,
+    customName: String(settings.customName ?? '').trim().slice(0, 24),
+    // Tylko własna gra ma dowolną liczbę rund, pozostałe wynikają z zasad.
+    rounds: MODES[settings.variant].streets?.length ?? rounds,
+  };
+}
+
+// Uzupełnia stoły zapisane, zanim pojawiły się rodzaje gry.
+export function upgradeState(state) {
+  if (!state) return state;
+  state.settings = { ...DEFAULT_SETTINGS, ...state.settings };
+  for (const hand of [state.hand, ...state.undo.map((saved) => saved.hand)]) {
+    if (hand && !hand.rules) {
+      hand.rules = { ...DEFAULT_SETTINGS, bb: hand.bb };
+      hand.bets = 1;
+    }
+  }
+  return state;
 }
 
 function addPlayer(state, rawName, uid) {
@@ -115,16 +147,41 @@ export function legalActions(state, id) {
   const opponentHasChips = liveIds(state).some((other) => other !== id && canAct(state, other));
   // Niepełne all-in nie otwiera ponownie licytacji komuś, kto już zagrał.
   const bettingOpen = !seat.acted || hand.currentBet - seat.bet >= hand.minRaise;
-  const canRaise = opponentHasChips && bettingOpen && max > hand.currentBet;
+  const { min: minRaiseTo, max: maxRaiseTo } = raiseRange(state, toCall, max);
+  const canRaise = opponentHasChips && bettingOpen && max > hand.currentBet && !isBettingCapped(state);
 
   return {
     toCall: Math.min(toCall, player.stack),
     canCheck: toCall === 0,
     canRaise,
-    minRaiseTo: Math.min(hand.currentBet + hand.minRaise, max),
-    maxRaiseTo: max,
-    canAllIn: canRaise || toCall >= player.stack,
+    minRaiseTo,
+    maxRaiseTo,
+    canRaiseAllIn: canRaise && maxRaiseTo === max,
   };
+}
+
+// Najmniejsza i największa stawka zależnie od limitu. allIn to wszystko, co gracz może postawić.
+function raiseRange(state, toCall, allIn) {
+  const { hand } = state;
+  const min = hand.currentBet + hand.minRaise;
+  const max = {
+    none: allIn,
+    pot: Math.max(min, hand.currentBet + potTotal(state) + toCall),
+    fixed: min,
+  }[hand.rules.limit];
+  return { min: Math.min(min, allIn), max: Math.min(max, allIn) };
+}
+
+// Przy stałych stawkach liczba podbić jest ograniczona, chyba że zostało dwóch graczy.
+const isBettingCapped = (state) =>
+  state.hand.rules.limit === 'fixed'
+  && state.hand.bets >= MAX_BETS_PER_ROUND
+  && liveIds(state).length > 2;
+
+// Przy stałych stawkach w drugiej połowie rozdania zakłady są dwa razy większe.
+function smallestBet({ rules, street }) {
+  const isLate = street >= rules.rounds / 2;
+  return rules.limit === 'fixed' && isLate ? rules.bb * 2 : rules.bb;
 }
 
 // Dzieli wpłaty na pulę główną i pule boczne.
@@ -160,7 +217,7 @@ const UNDOABLE = new Set(['start', 'act', 'award', 'rebuy', 'correct']);
 export function applyAction(current, action) {
   const handler = handlers[action.type];
   if (!handler) throw new GameError('Nieznana akcja.');
-  const state = structuredClone(current);
+  const state = upgradeState(structuredClone(current));
   if (UNDOABLE.has(action.type)) saveForUndo(state);
   handler(state, action);
   return state;
@@ -207,29 +264,33 @@ function setAway(state, { playerId, away, by }) {
   addLog(state, `${player.name}: ${away ? 'robi przerwę' : 'wraca do gry'}`);
 }
 
-function setSettings(state, { settings, by }) {
+function setSettings(state, { settings, by, now }) {
   requireHost(state, by);
-  const next = checkSettings(settings);
+  const next = checkSettings({ ...state.settings, ...settings });
   const inLobby = state.phase === 'lobby';
   if (!inLobby && (next.stack !== state.settings.stack || next.buyIn !== state.settings.buyIn)) {
-    throw new GameError('Po rozpoczęciu gry można zmieniać tylko blindy.');
+    throw new GameError('Po rozpoczęciu gry nie można zmienić wpisowego ani żetonów na start.');
   }
   state.settings = next;
   if (inLobby) {
     for (const player of state.players) player.stack = player.invested = next.stack;
   } else {
-    addLog(state, `Blindy od następnego rozdania: ${next.sb}/${next.bb}`);
+    // Nowe ustawienia zaczynają liczyć czas od początku.
+    state.clockStart = now ?? null;
+    addLog(state, `Od następnego rozdania: ${gameName(next)}, blindy ${next.sb}/${next.bb}`);
   }
 }
 
-function startHand(state) {
+function startHand(state, { now }) {
   if (state.phase === 'betting' || state.phase === 'showdown') {
     throw new GameError('To rozdanie jeszcze trwa.');
   }
   const ready = readyPlayers(state);
   if (ready.length < 2) throw new GameError('Do gry potrzeba co najmniej dwóch graczy z żetonami.');
 
-  const { sb, bb } = state.settings;
+  state.clockStart ??= now ?? null;
+  const { sb, bb, ante } = currentLevel(state.settings, state.clockStart, now);
+  const { variant, customName, limit, rounds } = state.settings;
   state.dealerId = nextDealer(state);
   state.handNo += 1;
   state.phase = 'betting';
@@ -240,11 +301,17 @@ function startHand(state) {
     street: 0,
     currentBet: bb,
     minRaise: bb,
-    bb,
+    bets: 1, // big blind to pierwszy zakład
+    rules: { variant, customName, limit, rounds, sb, bb, ante },
     toAct: null,
     result: null,
   };
-  addLog(state, `Rozdanie ${state.handNo}`, 'hand');
+  addLog(state, `Rozdanie ${state.handNo}, ${gameName(state.settings)}`, 'hand');
+
+  if (ante > 0) {
+    for (const id of state.hand.order) putChips(state, id, ante, { isAnte: true });
+    addLog(state, `Wszyscy wrzucają ante ${ante}`);
+  }
 
   // We dwóch dealer płaci small blind i zaczyna przed flopem.
   const { order } = state.hand;
@@ -304,24 +371,26 @@ function raiseTo(state, player, seat, legal, amount) {
   const { hand } = state;
   if (!legal.canRaise) throw new GameError('W tej chwili nie można podbić.');
   if (!Number.isInteger(amount)) throw new GameError('Kwota musi być liczbą całkowitą.');
-  if (amount > legal.maxRaiseTo) throw new GameError(`Masz żetonów najwyżej na ${legal.maxRaiseTo}.`);
+  if (amount > legal.maxRaiseTo) throw new GameError(`Największa stawka to teraz ${legal.maxRaiseTo}.`);
   if (amount < legal.minRaiseTo) throw new GameError(`Najmniejsza stawka to ${legal.minRaiseTo}.`);
 
   const opening = hand.currentBet === 0;
   const raiseSize = amount - hand.currentBet;
   putChips(state, player.id, amount - seat.bet);
-  hand.minRaise = Math.max(hand.minRaise, raiseSize);
+  if (raiseSize >= hand.minRaise) hand.bets += 1;
+  if (hand.rules.limit !== 'fixed') hand.minRaise = Math.max(hand.minRaise, raiseSize);
   hand.currentBet = amount;
   const suffix = player.stack === 0 ? ' (all-in)' : '';
   addLog(state, `${player.name}: ${opening ? 'stawia' : 'podbija do'} ${amount}${suffix}`);
 }
 
-function putChips(state, id, amount) {
+// Ante trafia do puli, ale nie liczy się jako zakład w tej rundzie.
+function putChips(state, id, amount, { isAnte = false } = {}) {
   const player = findPlayer(state, id);
   const seat = state.hand.seats[id];
   const paid = Math.min(amount, player.stack);
   player.stack -= paid;
-  seat.bet += paid;
+  if (!isAnte) seat.bet += paid;
   seat.total += paid;
   return paid;
 }
@@ -339,16 +408,17 @@ function passTurn(state, fromId) {
 
   hand.toAct = null;
   const playersWithChips = liveIds(state).filter((id) => canAct(state, id)).length;
-  if (hand.street === STREETS.length - 1 || playersWithChips <= 1) return openShowdown(state);
+  if (hand.street === hand.rules.rounds - 1 || playersWithChips <= 1) return openShowdown(state);
 
   hand.street += 1;
   hand.currentBet = 0;
-  hand.minRaise = hand.bb;
+  hand.minRaise = smallestBet(hand);
+  hand.bets = 0;
   for (const seat of Object.values(hand.seats)) {
     seat.bet = 0;
     seat.acted = false;
   }
-  addLog(state, `${capitalize(STREETS[hand.street])}, w puli ${potTotal(state)}`, 'street');
+  addLog(state, `${capitalize(streetInfo(hand.rules, hand.street).name)}, w puli ${potTotal(state)}`, 'street');
   hand.toAct = nextToAct(state, state.dealerId);
 }
 

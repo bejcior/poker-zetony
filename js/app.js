@@ -1,9 +1,10 @@
 // Spina wszystko razem: adres strony, dane stołu, rysowanie i kliknięcia.
 
-import { applyAction, createTable, findPlayer, GameError, legalActions } from './game.js';
+import { applyAction, createTable, findPlayer, GameError, legalActions, upgradeState } from './game.js';
+import { MODES, modeSettings } from './modes.js';
 import { keepAwake, signalYourTurn, toggleSound, unlockSound } from './signals.js';
 import { getOnlineStore, hasLocalTable, localStore, onlineReady } from './store.js';
-import { joinView, lobbyView, messageView, sheetView, startView, tableView } from './views.js';
+import { clockText, joinView, lobbyView, messageView, sheetView, startView, tableView } from './views.js';
 
 const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // bez I, O, 0 i 1, bo się mylą
 const LOCAL_CODE = 'TELEFON';
@@ -111,9 +112,10 @@ function renderSheet() {
 
 // Podmienia HTML, ale zostawia to, co ktoś właśnie wpisuje.
 function replaceContent(root, html) {
-  const typed = new Map([...root.querySelectorAll('input[id]')]
+  const typed = new Map([...root.querySelectorAll('input[id]:not([type="radio"])')]
     .filter((input) => input.value !== input.defaultValue && !input.id.startsWith('raise'))
     .map((input) => [input.id, input.value]));
+  const game = readGameChoice(root);
   const focused = root.contains(document.activeElement) ? document.activeElement : null;
   const focusSelector = focused?.id ? `#${focused.id}`
     : focused?.dataset.do ? `[data-do="${focused.dataset.do}"][data-arg="${focused.dataset.arg}"]` : null;
@@ -126,10 +128,41 @@ function replaceContent(root, html) {
     const input = root.querySelector(`#${id}`);
     if (input) input.value = value;
   }
+  if (game) restoreGameChoice(root, game);
   const target = focusSelector && root.querySelector(focusSelector);
   target?.focus({ preventScroll: true });
   if (target?.type === 'text' && caret != null) target.setSelectionRange(caret, caret);
   root.scrollTop = scroll;
+}
+
+// Wybrany tryb i limit nie są polami tekstowymi, więc zapamiętujemy je osobno.
+function readGameChoice(root) {
+  const mode = root.querySelector('[name="variant"]:checked');
+  if (!mode) return null;
+  return {
+    mode: mode.id,
+    limit: root.querySelector('#limit').value,
+    open: root.querySelector('#moreSettings').open,
+  };
+}
+
+function restoreGameChoice(root, { mode, limit, open }) {
+  const radio = root.querySelector(`#${mode}`);
+  if (!radio) return;
+  radio.checked = true;
+  root.querySelector('#limit').value = limit;
+  root.querySelector('#moreSettings').open = open;
+  root.querySelector('[data-mode-about]').textContent = MODES[radio.value].about;
+}
+
+// Po wyborze trybu wpisuje jego typowe zasady. Żetonów, wpisowego i blindów nie rusza.
+function applyMode(form, variant) {
+  const { limit, ante, rounds, levelMinutes } = modeSettings(variant);
+  const bigBlind = readInteger(form.elements.bb.value) || 10;
+  const values = { limit, ante: ante && Math.ceil(bigBlind / 2), rounds, levelMinutes };
+  for (const [name, value] of Object.entries(values)) form.elements[name].value = value;
+  form.querySelector('[data-mode-about]').textContent = MODES[variant].about;
+  form.querySelector('#moreSettings').open = variant === 'custom';
 }
 
 let toastTimer;
@@ -183,7 +216,7 @@ async function openFromAddress() {
 
 function receiveState(next) {
   const before = ui.state;
-  ui.state = next;
+  ui.state = upgradeState(next);
   if (turnKey(before) !== turnKey(next)) {
     ui.raiseTo = null;
     if (before) panelChangedAt = performance.now();
@@ -207,7 +240,7 @@ async function send(action) {
   try {
     await ui.store.update(ui.code, (state) => {
       if (!state) throw new GameError('Ten stół już nie istnieje.');
-      return applyAction(state, { by: actor(), ...action });
+      return applyAction(state, { by: actor(), now: Date.now(), ...action });
     });
     return true;
   } catch (error) {
@@ -264,6 +297,7 @@ const clicks = {
     ui.raiseTo = legalActions(ui.state, ui.state.hand.toAct).minRaiseTo;
     render();
   },
+  raiseFixed: (amount) => play('raise', Number(amount)),
   closeRaise() { ui.raiseTo = null; render(); },
   preset(value) { ui.raiseTo = Number(value); render(); },
   proxy() { ui.proxyTurn = turnKey(ui.state); render(); },
@@ -326,8 +360,12 @@ const forms = {
   async correct(data) {
     if (await send({ type: 'correct', playerId: ui.sheetPlayer, stack: readInteger(data.get('stack')) })) closeSheet();
   },
-  async blinds(data) {
-    const settings = { ...ui.state.settings, sb: readInteger(data.get('sb')), bb: readInteger(data.get('bb')) };
+  async game(data) {
+    const settings = readSettings(data);
+    if (ui.state.phase !== 'lobby') {
+      settings.stack = ui.state.settings.stack;
+      settings.buyIn = ui.state.settings.buyIn;
+    }
     if (await send({ type: 'setSettings', settings })) closeSheet();
   },
 };
@@ -375,6 +413,15 @@ document.addEventListener('input', ({ target }) => {
   screen.querySelector('#raiseLabel').textContent = value.toLocaleString('pl-PL');
 });
 
+document.addEventListener('change', ({ target }) => {
+  if (target.name === 'variant') applyMode(target.form, target.value);
+});
+
+setInterval(() => {
+  const clock = document.querySelector('#clock');
+  if (clock) clock.textContent = clockText(ui.state);
+}, 5000);
+
 sheet.addEventListener('cancel', () => { ui.sheet = null; });
 addEventListener('hashchange', openFromAddress);
 
@@ -386,11 +433,13 @@ function readInteger(text) {
 }
 
 function readSettings(data) {
+  const numbers = ['stack', 'sb', 'bb', 'ante', 'rounds', 'levelMinutes'];
   return {
-    stack: readInteger(data.get('stack')),
-    sb: readInteger(data.get('sb')),
-    bb: readInteger(data.get('bb')),
-    buyIn: Number(data.get('buyIn').replace(',', '.').trim() || 0),
+    ...Object.fromEntries(numbers.map((name) => [name, readInteger(data.get(name))])),
+    variant: data.get('variant'),
+    customName: data.get('customName'),
+    limit: data.get('limit'),
+    buyIn: Number((data.get('buyIn') ?? '').replace(',', '.').trim() || 0),
   };
 }
 

@@ -3,17 +3,10 @@
 
 import qrcode from '../vendor/qrcode.mjs';
 import { chipStacks } from './chips.js';
-import { canStartHand, findPlayer, isLive, legalActions, potTotal, STREETS } from './game.js';
+import { canStartHand, findPlayer, isLive, legalActions, MAX_ROUNDS, potTotal } from './game.js';
+import { currentLevel, DEFAULT_SETTINGS, gameName, LIMITS, MODES, streetInfo } from './modes.js';
 import { chipBalances, settle, toCents } from './settle.js';
 import { isSoundOn } from './signals.js';
-
-const STREET_NAMES = { preflop: 'Przed flopem', flop: 'Flop', turn: 'Turn', river: 'River' };
-const DEAL_HINTS = {
-  preflop: 'Rozdajcie po dwie karty.',
-  flop: 'Wyłóżcie trzy karty.',
-  turn: 'Wyłóżcie czwartą kartę.',
-  river: 'Wyłóżcie ostatnią kartę.',
-};
 
 export const esc = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const num = (n) => n.toLocaleString('pl-PL');
@@ -34,7 +27,7 @@ export function startView({ nick, onlineReady, hasLocalTable, busy }) {
       <form data-form="create" class="block">
         <label for="nick">Twój nick</label>
         <input id="nick" name="nick" maxlength="16" autocomplete="nickname" value="${esc(nick)}">
-        <div class="settings">${settingsFields({ stack: 1000, sb: 5, bb: 10, buyIn: 20 })}</div>
+        ${gameFields(DEFAULT_SETTINGS)}
         <button class="main" ${busy ? 'disabled' : ''}>${busy ? 'Łączę…' : 'Utwórz stół'}</button>
         ${onlineReady ? '' : '<p class="note">Zapraszanie innych telefonów jest jeszcze wyłączone. Możesz grać na jednym telefonie.</p>'}
       </form>
@@ -50,12 +43,48 @@ export function startView({ nick, onlineReady, hasLocalTable, busy }) {
     </section>`;
 }
 
-function settingsFields({ stack, sb, bb, buyIn }, onlyBlinds = false) {
+// Wybór gry i jej ustawień. Wspólny dla nowego stołu i zmiany gry w trakcie.
+function gameFields(settings, { started = false } = {}) {
   const field = (id, label, value, mode = 'numeric') => `
     <div><label for="${id}">${label}</label>
-    <input id="${id}" name="${id}" inputmode="${mode}" value="${value}"></div>`;
-  return (onlyBlinds ? '' : field('stack', 'Żetony na start', stack) + field('buyIn', 'Wpisowe w zł', buyIn, 'decimal'))
-    + field('sb', 'Small blind', sb) + field('bb', 'Big blind', bb);
+    <input id="${id}" name="${id}" inputmode="${mode}" autocomplete="off" value="${esc(value)}"></div>`;
+  const modes = Object.entries(MODES).map(([id, mode]) => `
+    <input type="radio" id="mode-${id}" name="variant" value="${id}" ${id === settings.variant ? 'checked' : ''}>
+    <label for="mode-${id}">${mode.name}</label>`).join('');
+  const limits = Object.entries(LIMITS).map(([id, name]) =>
+    `<option value="${id}" ${id === settings.limit ? 'selected' : ''}>${name}</option>`).join('');
+
+  return `
+    <fieldset class="modes">
+      <legend>Rodzaj gry</legend>
+      <div>${modes}</div>
+    </fieldset>
+    <p class="note" data-mode-about>${MODES[settings.variant].about}</p>
+    <div class="custom-only">${field('customName', 'Nazwa gry', settings.customName, 'text').replace('<input', '<input maxlength="24" placeholder="np. Czwartkowy poker"')}</div>
+    <div class="settings">
+      ${started ? '' : field('stack', 'Żetony na start', settings.stack) + field('buyIn', 'Wpisowe w zł', settings.buyIn, 'decimal')}
+      ${field('sb', 'Small blind', settings.sb)}
+      ${field('bb', 'Big blind', settings.bb)}
+    </div>
+    <details id="moreSettings" ${settings.variant === 'custom' ? 'open' : ''}>
+      <summary>Więcej zasad</summary>
+      <div class="settings">
+        <div><label for="limit">Limit podbić</label><select id="limit" name="limit">${limits}</select></div>
+        ${field('ante', 'Ante od każdego', settings.ante)}
+        ${field('levelMinutes', 'Blindy rosną co (min)', settings.levelMinutes)}
+        <div class="custom-only">${field('rounds', `Rundy licytacji (1–${MAX_ROUNDS})`, settings.rounds)}</div>
+      </div>
+      <p class="note">Zero wyłącza ante albo wzrost blindów.</p>
+    </details>`;
+}
+
+// Np. „Omaha, pot limit, blindy 5/10, ante 5”
+function rulesSummary(settings, level) {
+  const parts = [esc(gameName(settings))];
+  if (settings.limit !== 'none') parts.push(LIMITS[settings.limit].toLowerCase());
+  parts.push(`blindy ${num(level.sb)}/${num(level.bb)}`);
+  if (level.ante) parts.push(`ante ${num(level.ante)}`);
+  return parts.join(', ');
 }
 
 export function messageView(text, withBack = true) {
@@ -67,7 +96,7 @@ export function joinView({ state, nick, online, busy }) {
   return `
     <section class="narrow">
       <h1>Stół ${esc(state.code)}</h1>
-      <p class="lead">Przy stole: ${state.players.map((p) => esc(p.name)).join(', ')}.</p>
+      <p class="lead">${rulesSummary(state.settings, currentLevel(state.settings))}. Przy stole: ${state.players.map((p) => esc(p.name)).join(', ')}.</p>
       <form data-form="join" class="block">
         <label for="nick">Twój nick</label>
         <input id="nick" name="nick" maxlength="16" autocomplete="nickname" value="${esc(nick)}">
@@ -109,7 +138,7 @@ export function lobbyView({ state, me, isHost, isLocal, online, link }) {
         </form>` : ''}
     </section>
     <footer class="panel">
-      <p class="hint">Na start ${num(state.settings.stack)}, blindy ${num(state.settings.sb)}/${num(state.settings.bb)}</p>
+      <p class="hint">${rulesSummary(state.settings, currentLevel(state.settings))}. Na start ${num(state.settings.stack)}.${state.settings.levelMinutes ? ` Blindy rosną co ${state.settings.levelMinutes} min.` : ''}</p>
       ${isHost
         ? button(canStartHand(state) ? 'Zacznij grę' : 'Czekamy na drugiego gracza', 'start', { kind: 'main', off: !canStartHand(state) })
         : '<p class="wait">Grę zacznie gospodarz.</p>'}
@@ -151,7 +180,7 @@ function topBar(state, isLocal) {
 export function tableView(ctx) {
   const { state, isLocal } = ctx;
   const { hand } = state;
-  const street = STREETS[hand.street];
+  const street = streetInfo(hand.rules, hand.street);
   const pot = state.phase === 'done'
     ? Object.values(hand.result).reduce((sum, n) => sum + n, 0)
     : potTotal(state);
@@ -159,6 +188,7 @@ export function tableView(ctx) {
   return `
     ${topBar(state, isLocal)}
     <section class="table">
+      <p class="rules">${rulesSummary(hand.rules, hand.rules)}<span id="clock">${clockText(state)}</span></p>
       <div class="pot">
         ${chipStacks(pot)}
         <div>
@@ -171,10 +201,17 @@ export function tableView(ctx) {
     <footer class="panel">${panel(ctx, street)}</footer>`;
 }
 
+// Zapowiedź wyższych blindów. app.js odświeża ją co kilka sekund.
+export function clockText(state) {
+  const { next } = currentLevel(state.settings, state.clockStart, Date.now());
+  if (!next) return '';
+  return `. Za ${next.inMinutes} min blindy ${num(next.sb)}/${num(next.bb)}`;
+}
+
 function potLabel(state, street) {
   if (state.phase === 'done') return `Koniec rozdania ${state.handNo}`;
   if (state.phase === 'showdown') return 'Pula do rozdania';
-  return `Pula, ${STREET_NAMES[street].toLowerCase()}`;
+  return `Pula, ${street.name}`;
 }
 
 function playerRow({ state, me, isHost, online, isLocal }, player) {
@@ -231,15 +268,26 @@ function actionPanel(ctx, active, street) {
   const callIsAllIn = legal.toCall >= active.stack;
   return `
     <p class="turn" role="status">${title}</p>
-    ${roundJustStarted ? `<p class="hint">${DEAL_HINTS[street]}</p>` : ''}
+    ${roundJustStarted && street.hint ? `<p class="hint">${street.hint}</p>` : ''}
     <div class="actions">
       ${button('Pas', 'fold', { off: legal.canCheck })}
       ${legal.canCheck
         ? button('Czekam', 'check', { kind: 'main' })
         : button(callIsAllIn ? `All-in ${num(legal.toCall)}` : `Sprawdź ${num(legal.toCall)}`, 'call', { kind: 'main' })}
-      ${legal.canRaise ? button(state.hand.currentBet === 0 ? 'Postaw…' : 'Podbij…', 'openRaise') : ''}
-      ${legal.canRaise ? button(`All-in ${num(active.stack)}`, 'allIn') : ''}
+      ${raiseButton(state, legal)}
+      ${legal.canRaiseAllIn && legal.minRaiseTo < legal.maxRaiseTo ? button(`All-in ${num(active.stack)}`, 'allIn') : ''}
     </div>`;
+}
+
+function raiseButton({ hand }, legal) {
+  if (!legal.canRaise) return '';
+  const opening = hand.currentBet === 0;
+  // Gdy możliwa jest tylko jedna kwota, nie ma czego wybierać.
+  if (legal.minRaiseTo === legal.maxRaiseTo) {
+    const label = legal.canRaiseAllIn ? 'All-in, stawka' : opening ? 'Postaw' : 'Podbij do';
+    return button(`${label} ${num(legal.minRaiseTo)}`, legal.canRaiseAllIn ? 'allIn' : 'raiseFixed', { arg: legal.minRaiseTo });
+  }
+  return button(opening ? 'Postaw…' : 'Podbij…', 'openRaise');
 }
 
 function raisePanel({ state, raiseTo }, active) {
@@ -248,10 +296,10 @@ function raisePanel({ state, raiseTo }, active) {
   const afterCall = potTotal(state) + legal.toCall;
   const presets = [
     ['Minimum', legal.minRaiseTo],
-    ['2× BB', hand.bb * 2],
+    ['2× BB', hand.rules.bb * 2],
     ['½ puli', hand.currentBet + Math.round(afterCall / 2)],
     ['Pula', hand.currentBet + afterCall],
-  ].filter(([, value], index) => index === 0 || (value > legal.minRaiseTo && value < legal.maxRaiseTo));
+  ].filter(([, value], index) => index === 0 || (value > legal.minRaiseTo && value <= legal.maxRaiseTo));
   const verb = hand.currentBet === 0 ? 'Postaw' : 'Podbij do';
   return `
     <form data-form="raise" class="raise">
@@ -300,7 +348,7 @@ function donePanel({ state, canPlay }) {
 // ---------- Wysuwane okna ----------
 
 export function sheetView(name, ctx) {
-  const content = { menu: menuSheet, history: historySheet, settlement: settlementSheet, player: playerSheet, blinds: blindsSheet, invite: inviteSheet }[name](ctx);
+  const content = { menu: menuSheet, history: historySheet, settlement: settlementSheet, player: playerSheet, game: gameSheet, invite: inviteSheet }[name](ctx);
   return `<div class="sheet-body">${content}</div>${button('Zamknij', 'closeSheet', { kind: 'wide' })}`;
 }
 
@@ -310,7 +358,7 @@ function menuSheet({ state, me, isHost, isLocal }) {
     playing && !isLocal && button('Zaproś kolejną osobę', 'open', { arg: 'invite' }),
     playing && button('Rozliczenie', 'open', { arg: 'settlement' }),
     playing && isHost && button('Cofnij ostatni ruch', 'undo', { off: state.undo.length === 0 }),
-    isHost && button('Zmień blindy', 'open', { arg: 'blinds' }),
+    isHost && button('Zmień grę lub blindy', 'open', { arg: 'game' }),
     playing && me && button(me.away ? 'Wracam do gry' : 'Robię przerwę', 'toggleAway', { arg: me.id }),
     button(isSoundOn() ? 'Wyłącz dźwięk i wibracje' : 'Włącz dźwięk i wibracje', 'toggleSound'),
     button('Wyjdź na ekran startowy', 'home'),
@@ -329,12 +377,13 @@ function historySheet({ state }) {
   return `<h2>Historia</h2><ol class="history">${entries}</ol>`;
 }
 
-function blindsSheet({ state }) {
-  return `<h2>Blindy</h2>
-    <form data-form="blinds">
-      <div class="settings">${settingsFields(state.settings, true)}</div>
-      <p class="note">Nowe blindy obowiązują od następnego rozdania.</p>
-      <button class="main wide">Zapisz blindy</button>
+function gameSheet({ state }) {
+  const started = state.phase !== 'lobby';
+  return `<h2>Zmień grę</h2>
+    <form data-form="game">
+      ${gameFields(state.settings, { started })}
+      ${started ? `<p class="note">Zmiany zadziałają od następnego rozdania.${state.settings.levelMinutes ? ' Czas do wzrostu blindów zacznie się od nowa.' : ''}</p>` : ''}
+      <button class="main wide">Zapisz</button>
     </form>`;
 }
 
