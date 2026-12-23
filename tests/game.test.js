@@ -19,19 +19,19 @@ const moves = (state, ...list) => list.reduce((s, m) => (Array.isArray(m) ? move
 const stacks = (state) => state.players.map((p) => p.stack);
 const award = (state, winners) => applyAction(state, { type: 'award', winners });
 
-test('trzech graczy: blindy i kolejność', () => {
+test('three players: blinds and order of play', () => {
   let s = table([1000, 1000, 1000]);
   assert.deepEqual(stacks(s), [1000, 995, 990]);
   assert.equal(s.hand.toAct, 'p1');
   s = moves(s, 'call', 'call');
-  assert.equal(s.hand.toAct, 'p3', 'big blind ma prawo podbić');
+  assert.equal(s.hand.toAct, 'p3', 'the big blind may still raise');
   s = move(s, 'check');
   assert.equal(s.hand.street, 1);
-  assert.equal(s.hand.toAct, 'p2', 'po flopie zaczyna gracz za dealerem');
+  assert.equal(s.hand.toAct, 'p2', 'the player after the dealer acts first on the flop');
   assert.equal(potTotal(s), 30);
 });
 
-test('we dwóch dealer płaci small blind i zaczyna przed flopem', () => {
+test('heads-up: the dealer posts the small blind and acts first before the flop', () => {
   let s = table([1000, 1000]);
   assert.equal(s.hand.sbId, 'p1');
   assert.equal(s.hand.toAct, 'p1');
@@ -39,7 +39,7 @@ test('we dwóch dealer płaci small blind i zaczyna przed flopem', () => {
   assert.equal(s.hand.toAct, 'p2');
 });
 
-test('gdy wszyscy spasują, pula idzie do ostatniego gracza, a dealer się przesuwa', () => {
+test('when everyone folds, the last player wins the pot and the dealer button moves', () => {
   let s = moves(table([1000, 1000, 1000]), 'fold', 'fold');
   assert.equal(s.phase, 'done');
   assert.deepEqual(stacks(s), [1000, 995, 1005]);
@@ -47,7 +47,7 @@ test('gdy wszyscy spasują, pula idzie do ostatniego gracza, a dealer się przes
   assert.equal(s.dealerId, 'p2');
 });
 
-test('minimalne podbicie rośnie razem ze stawką', () => {
+test('the minimum raise grows with the bet', () => {
   let s = move(table([1000, 1000, 1000]), 'raise', 40);
   assert.equal(legalActions(s, 'p2').minRaiseTo, 70);
   assert.throws(() => move(s, 'raise', 60), /70/);
@@ -55,16 +55,16 @@ test('minimalne podbicie rośnie razem ze stawką', () => {
   assert.throws(() => move(s, 'check'), /dołożyć/);
 });
 
-test('niepełne all-in nie otwiera ponownie licytacji', () => {
+test('an incomplete all-in does not reopen the betting', () => {
   let s = table([1000, 50, 1000]);
-  s = moves(s, ['raise', 40], ['raise', 50]); // p2 all-in, tylko 10 więcej
+  s = moves(s, ['raise', 40], ['raise', 50]); // p2 is all-in for only 10 more
   s = move(s, 'call'); // p3
   assert.equal(s.hand.toAct, 'p1');
   assert.equal(legalActions(s, 'p1').canRaise, false);
   assert.equal(legalActions(s, 'p1').toCall, 10);
 });
 
-test('pule boczne przy różnych all-inach', () => {
+test('side pots with different all-ins', () => {
   let s = table([300, 100, 1000]);
   s = moves(s, ['raise', 300], 'call', 'call');
   assert.equal(s.phase, 'showdown');
@@ -77,21 +77,21 @@ test('pule boczne przy różnych all-inach', () => {
   assert.deepEqual(stacks(s), [400, 300, 700]);
 });
 
-test('niesprawdzona nadwyżka wraca do gracza', () => {
+test('an uncalled bet goes back to the player', () => {
   let s = table([1000, 200]);
   s = moves(s, ['raise', 1000], 'call');
   assert.deepEqual(stacks(s), [800, 0]);
   assert.equal(potTotal(s), 400);
 });
 
-test('zbyt mały stack na big blind: nikt nie dopłaca do pełnej stawki', () => {
+test('stack too small for the big blind: nobody pays the full bet', () => {
   const s = table([1000, 3]);
   assert.equal(s.phase, 'showdown');
   assert.equal(potTotal(s), 6);
   assert.deepEqual(stacks(award(s, [['p2']])), [997, 6]);
 });
 
-test('podział puli: nieparzysty żeton dla gracza za dealerem', () => {
+test('split pot: the odd chip goes to the player after the dealer', () => {
   let s = table([1000, 1000, 1000]);
   s = moves(s, ['raise', 25], 'call', 'call');
   while (s.phase === 'betting') s = move(s, 'check');
@@ -99,17 +99,17 @@ test('podział puli: nieparzysty żeton dla gracza za dealerem', () => {
   assert.deepEqual(stacks(s), [1012, 1013, 975]);
 });
 
-test('cofnięcie przywraca żetony, ale nie wyrzuca nowych graczy', () => {
+test('undo restores chips but does not remove new players', () => {
   const before = table([1000, 1000, 1000]);
   let s = move(before, 'raise', 100);
-  s = applyAction(s, { type: 'join', name: 'Nowy', uid: 'u9' });
+  s = applyAction(s, { type: 'join', name: 'Newcomer', uid: 'u9' });
   s = applyAction(s, { type: 'undo', by: null });
   assert.deepEqual(s.hand, before.hand);
   assert.equal(s.players.length, 4);
   assert.equal(s.log.some((entry) => entry.text.includes('podbija')), false);
 });
 
-test('uprawnienia: cudzy ruch może zrobić tylko gospodarz', () => {
+test('permissions: only the host can act for someone else', () => {
   let s = createTable({ code: 'TEST1', hostName: 'Ala', uid: 'a', settings });
   s = applyAction(s, { type: 'join', name: 'Olek', uid: 'b' });
   s = applyAction(s, { type: 'start' });
@@ -119,7 +119,7 @@ test('uprawnienia: cudzy ruch może zrobić tylko gospodarz', () => {
   assert.throws(() => applyAction(s, { type: 'undo', by: 'p2' }), /gospodarz/);
 });
 
-test('dokupienie tylko poza rozdaniem', () => {
+test('rebuys only outside a hand', () => {
   let s = table([1000, 1000, 1000]);
   const rebuy = { type: 'rebuy', playerId: 'p1', amount: 500, by: null };
   assert.throws(() => applyAction(s, rebuy), /w trakcie/);
@@ -127,15 +127,15 @@ test('dokupienie tylko poza rozdaniem', () => {
   assert.equal(findPlayer(s, 'p1').invested, 1500);
 });
 
-test('pot limit: najwyżej tyle, ile jest w puli po sprawdzeniu', () => {
+test('pot limit: at most the size of the pot after calling', () => {
   const s = table([1000, 1000, 1000], withMode('omaha'));
   const legal = legalActions(s, 'p1');
-  assert.equal(legal.maxRaiseTo, 35); // 10 do sprawdzenia + 25 w puli
+  assert.equal(legal.maxRaiseTo, 35); // 10 to call + 25 in the pot
   assert.equal(legal.canRaiseAllIn, false);
   assert.throws(() => move(s, 'raise', 36), /35/);
 });
 
-test('stałe stawki: jedna kwota, cztery zakłady w rundzie, potem podwójne', () => {
+test('fixed limit: one bet size, four bets per round, doubled later', () => {
   let s = table([1000, 1000, 1000], withMode('fixedLimit'));
   s = moves(s, ['raise', 20], ['raise', 30], ['raise', 40]);
   assert.equal(legalActions(s, 'p1').canRaise, false);
@@ -146,20 +146,20 @@ test('stałe stawki: jedna kwota, cztery zakłady w rundzie, potem podwójne', (
   assert.deepEqual([turn.minRaiseTo, turn.maxRaiseTo], [20, 20]);
 });
 
-test('ante trafia do puli, ale nie obniża kwoty sprawdzenia', () => {
+test('an ante goes into the pot but does not lower the call', () => {
   const s = table([1000, 1000, 1000], withMode('shortDeck'));
   assert.equal(potTotal(s), 30);
   assert.equal(legalActions(s, 'p1').toCall, 10);
 });
 
-test('poker dobierany ma dwie rundy licytacji', () => {
+test('five-card draw has two betting rounds', () => {
   let s = moves(table([1000, 1000, 1000], withMode('draw')), 'call', 'call', 'check');
   assert.equal(s.hand.street, 1);
   s = moves(s, 'check', 'check', 'check');
   assert.equal(s.phase, 'showdown');
 });
 
-test('w turnieju blindy rosną z czasem', () => {
+test('tournament blinds rise over time', () => {
   const at = (minutes) => currentLevel(withMode('tournament'), 1000, 1000 + minutes * 60_000);
   assert.deepEqual([at(0).bb, at(14.9).bb, at(15).bb, at(31).bb], [10, 10, 20, 30]);
   assert.equal(at(10).next.inMinutes, 5);
@@ -171,7 +171,7 @@ test('w turnieju blindy rosną z czasem', () => {
   assert.equal(s.hand.rules.bb, 20);
 });
 
-test('zmiana gry w trakcie działa od następnego rozdania', () => {
+test('changing the game takes effect from the next hand', () => {
   let s = table([1000, 1000, 1000]);
   s = applyAction(s, { type: 'setSettings', settings: modeSettings('omaha'), by: null });
   assert.equal(s.hand.rules.limit, 'none');
@@ -179,7 +179,7 @@ test('zmiana gry w trakcie działa od następnego rozdania', () => {
   assert.equal(s.hand.rules.limit, 'pot');
 });
 
-test('stół zapisany przed wprowadzeniem rodzajów gry nadal działa', () => {
+test('a table saved before game modes were added still works', () => {
   const s = table([1000, 1000, 1000]);
   for (const key of ['variant', 'customName', 'ante', 'limit', 'rounds', 'levelMinutes']) delete s.settings[key];
   s.hand.bb = 10;
@@ -188,7 +188,7 @@ test('stół zapisany przed wprowadzeniem rodzajów gry nadal działa', () => {
   assert.equal(moves(s, 'call', 'call', 'check').hand.street, 1);
 });
 
-test('10 000 losowych rozdań: żetony nigdy nie giną', () => {
+test('10,000 random hands: chips never disappear', () => {
   let seed = 7;
   const random = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
 
@@ -200,9 +200,9 @@ test('10 000 losowych rozdań: żetony nigdy nie giną', () => {
     let s = table(start, withMode(variant, custom));
     for (let hand = 0; hand < 10; hand++) {
       for (let guard = 0; s.phase === 'betting'; guard++) {
-        assert.ok(guard < 300, 'licytacja się nie kończy');
+        assert.ok(guard < 300, 'the betting never ends');
         const legal = legalActions(s, s.hand.toAct);
-        assert.ok(legal, 'gracz na ruchu musi mieć ruch');
+        assert.ok(legal, 'the player to act must have a move');
         const roll = random(10);
         if (roll < 2 && !legal.canCheck) s = move(s, 'fold');
         else if (roll < 5 && legal.canRaise) {

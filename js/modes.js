@@ -1,4 +1,4 @@
-// Rodzaje gry. Tryb to zestaw ustawień startowych, które gospodarz może zmienić.
+// Game modes. A mode is a set of starting settings that the host can change.
 
 export const DEFAULT_SETTINGS = {
   variant: 'holdem',
@@ -10,7 +10,7 @@ export const DEFAULT_SETTINGS = {
   ante: 0,
   limit: 'none',
   rounds: 4,
-  levelMinutes: 0, // co ile minut rosną blindy, 0 wyłącza
+  levelMinutes: 0, // minutes between blind increases, 0 turns them off
 };
 
 const BOARD_STREETS = [
@@ -87,11 +87,11 @@ export function streetInfo({ variant, rounds }, index) {
 export const gameName = ({ variant, customName }) =>
   (variant === 'custom' && customName) || MODES[variant].name;
 
-// ---------- Rosnące blindy ----------
+// ---------- Rising blinds ----------
 
 const LEVELS = [1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80, 100, 150, 200, 300, 400, 600, 800, 1000];
 
-// Blindy i ante obowiązujące w danej chwili oraz to, co będzie dalej.
+// Blinds and ante in force at a given moment, and what comes next.
 export function currentLevel(settings, clockStart, now) {
   const { sb, bb, ante, levelMinutes } = settings;
   const at = (level) => {

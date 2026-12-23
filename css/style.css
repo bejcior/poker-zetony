@@ -29,7 +29,7 @@
   --red: #d8343f;
 }
 
-/* Gdy przychodzi Twoja kolej, żółknie cały ekran. */
+/* The whole screen turns yellow when it is your turn. */
 .my-turn {
   --felt: #f5b82e;
   --rail: #ffcf5c;
@@ -68,7 +68,7 @@ label, legend { display: block; margin-bottom: .3rem; color: var(--soft); font-s
 .lead { color: var(--soft); font-size: 1.15rem; }
 .note, .hint { color: var(--soft); font-size: .95rem; }
 
-/* ---------- Pola i przyciski ---------- */
+/* ---------- Fields and buttons ---------- */
 
 button, input, select {
   min-width: 0;
@@ -107,7 +107,7 @@ input[type="range"] { padding: 0; background: none; box-shadow: none; accent-col
 .inline { display: grid; grid-template-columns: 1fr auto; gap: 0 .5rem; }
 .inline label { grid-column: 1 / -1; }
 
-/* ---------- Start i poczekalnia ---------- */
+/* ---------- Start and lobby ---------- */
 
 .narrow {
   display: grid;
@@ -125,7 +125,7 @@ input[type="range"] { padding: 0; background: none; box-shadow: none; accent-col
 .block > p { margin: .6rem 0; }
 .settings { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; margin: .9rem 0; }
 
-/* Tryby gry to przyciski radiowe, które wyglądają jak żetony do wyboru. */
+/* Game modes are radio inputs styled as buttons. */
 .modes { margin-top: 1rem; }
 .modes > div { display: flex; flex-wrap: wrap; gap: .5rem; }
 .modes input { position: absolute; width: 1px; min-height: 0; height: 1px; padding: 0; opacity: 0; }
@@ -168,7 +168,7 @@ summary { padding: .5rem 0; font-weight: 650; cursor: pointer; }
 .icon { width: 2.75rem; min-height: 2.75rem; padding: 0; font-size: 1.2rem; }
 button.icon { background: none; }
 
-/* ---------- Stół ---------- */
+/* ---------- Table ---------- */
 
 .top {
   display: flex;
@@ -265,7 +265,7 @@ button.icon { background: none; }
 .raise .actions { margin: 0; }
 #raiseTo { font-size: 1.7rem; font-weight: 750; }
 
-/* ---------- Okna i komunikaty ---------- */
+/* ---------- Sheets and messages ---------- */
 
 #sheet {
   width: min(100%, 34rem);

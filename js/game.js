@@ -1,19 +1,19 @@
-// Zasady gry: licytacja, blindy, pule boczne, cofanie ruchów.
-// Ten plik nie wie nic o ekranie ani o sieci. Dostaje stan i akcję, zwraca nowy stan.
+// Game rules: betting, blinds, side pots, undo.
+// This file knows nothing about the screen or the network. It takes a state and an action, and returns a new state.
 
 import { currentLevel, DEFAULT_SETTINGS, gameName, LIMITS, MODES, streetInfo } from './modes.js';
 
 export const MAX_PLAYERS = 10;
 export const MAX_ROUNDS = 6;
 
-const MAX_BETS_PER_ROUND = 4; // przy stałych stawkach: zakład i trzy podbicia
+const MAX_BETS_PER_ROUND = 4; // fixed limit: one bet and three raises
 
 const UNDO_LIMIT = 15;
 const LOG_LIMIT = 80;
 
 export class GameError extends Error {}
 
-// ---------- Tworzenie stołu ----------
+// ---------- Creating a table ----------
 
 export function createTable({ code, hostName, uid = null, settings }) {
   const state = {
@@ -23,7 +23,7 @@ export function createTable({ code, hostName, uid = null, settings }) {
     phase: 'lobby', // lobby | betting | showdown | done
     players: [],
     dealerId: null,
-    clockStart: null, // od kiedy liczy się czas do wzrostu blindów
+    clockStart: null, // when the clock for rising blinds started
     handNo: 0,
     hand: null,
     log: [],
@@ -57,12 +57,12 @@ function checkSettings(input) {
   return {
     ...settings,
     customName: String(settings.customName ?? '').trim().slice(0, 24),
-    // Tylko własna gra ma dowolną liczbę rund, pozostałe wynikają z zasad.
+    // Only a custom game has a free number of rounds, the other modes define their own.
     rounds: MODES[settings.variant].streets?.length ?? rounds,
   };
 }
 
-// Uzupełnia stoły zapisane, zanim pojawiły się rodzaje gry.
+// Fills in tables saved before game modes were added.
 export function upgradeState(state) {
   if (!state) return state;
   state.settings = { ...DEFAULT_SETTINGS, ...state.settings };
@@ -88,14 +88,14 @@ function addPlayer(state, rawName, uid) {
     name,
     uid,
     stack: state.settings.stack,
-    invested: state.settings.stack, // wszystkie żetony, które gracz wykupił
+    invested: state.settings.stack, // all chips the player has bought
     away: false,
   };
   state.players.push(player);
   return player;
 }
 
-// ---------- Odczyt stanu ----------
+// ---------- Reading the state ----------
 
 export const findPlayer = (state, id) => state.players.find((p) => p.id === id);
 
@@ -119,8 +119,8 @@ const canAct = (state, id) => isLive(state, id) && findPlayer(state, id).stack >
 export const canStartHand = (state) =>
   (state.phase === 'lobby' || state.phase === 'done') && readyPlayers(state).length >= 2;
 
-// Stawka, którą gracz musi wyrównać. Gdy wszyscy inni są all-in,
-// liczy się to, co naprawdę postawili, a nie pełny big blind.
+// The bet a player has to match. When everyone else is all-in,
+// what they actually put in counts, not the full big blind.
 function betToMatch(state, id) {
   const others = liveIds(state).filter((other) => other !== id);
   if (others.some((other) => canAct(state, other))) return state.hand.currentBet;
@@ -135,7 +135,7 @@ function needsAction(state, id) {
   return !seat.acted && someoneCanAnswer;
 }
 
-// Co gracz może teraz zrobić i za ile.
+// What the player can do now and for how much.
 export function legalActions(state, id) {
   if (state.phase !== 'betting' || state.hand.toAct !== id) return null;
   const { hand } = state;
@@ -145,7 +145,7 @@ export function legalActions(state, id) {
   const max = seat.bet + player.stack;
 
   const opponentHasChips = liveIds(state).some((other) => other !== id && canAct(state, other));
-  // Niepełne all-in nie otwiera ponownie licytacji komuś, kto już zagrał.
+  // An incomplete all-in does not reopen the betting for someone who has already acted.
   const bettingOpen = !seat.acted || hand.currentBet - seat.bet >= hand.minRaise;
   const { min: minRaiseTo, max: maxRaiseTo } = raiseRange(state, toCall, max);
   const canRaise = opponentHasChips && bettingOpen && max > hand.currentBet && !isBettingCapped(state);
@@ -160,7 +160,7 @@ export function legalActions(state, id) {
   };
 }
 
-// Najmniejsza i największa stawka zależnie od limitu. allIn to wszystko, co gracz może postawić.
+// Smallest and largest bet under the current limit. allIn is everything the player can bet.
 function raiseRange(state, toCall, allIn) {
   const { hand } = state;
   const min = hand.currentBet + hand.minRaise;
@@ -172,19 +172,19 @@ function raiseRange(state, toCall, allIn) {
   return { min: Math.min(min, allIn), max: Math.min(max, allIn) };
 }
 
-// Przy stałych stawkach liczba podbić jest ograniczona, chyba że zostało dwóch graczy.
+// With fixed limits the number of raises is capped, unless only two players are left.
 const isBettingCapped = (state) =>
   state.hand.rules.limit === 'fixed'
   && state.hand.bets >= MAX_BETS_PER_ROUND
   && liveIds(state).length > 2;
 
-// Przy stałych stawkach w drugiej połowie rozdania zakłady są dwa razy większe.
+// With fixed limits bets double in the second half of the hand.
 function smallestBet({ rules, street }) {
   const isLate = street >= rules.rounds / 2;
   return rules.limit === 'fixed' && isLate ? rules.bb * 2 : rules.bb;
 }
 
-// Dzieli wpłaty na pulę główną i pule boczne.
+// Splits the contributions into the main pot and side pots.
 export function buildPots(state) {
   const seats = state.hand.order.map((id) => ({ id, ...state.hand.seats[id] }));
   const live = seats.filter((seat) => !seat.folded);
@@ -204,14 +204,14 @@ export function buildPots(state) {
   return pots;
 }
 
-// ---------- Akcje ----------
+// ---------- Actions ----------
 
 const handlers = {
   join, claimSeat, removePlayer, movePlayer, setAway, setSettings,
   start: startHand, act, award, rebuy, correct, undo,
 };
 
-// Akcje, które da się cofnąć.
+// Actions that can be undone.
 const UNDOABLE = new Set(['start', 'act', 'award', 'rebuy', 'correct']);
 
 export function applyAction(current, action) {
@@ -231,7 +231,7 @@ function join(state, { name, uid = null, by }) {
   addLog(state, `${player.name}: dosiada się do stołu`);
 }
 
-// Powrót na swoje miejsce z innego telefonu lub przeglądarki.
+// Taking your seat back from another phone or browser.
 function claimSeat(state, { playerId, uid }) {
   const player = requirePlayer(state, playerId);
   if (state.players.some((p) => p.uid === uid)) {
@@ -253,7 +253,7 @@ function movePlayer(state, { playerId, by }) {
   const index = state.players.findIndex((p) => p.id === playerId);
   if (index < 0) throw new GameError('Nie ma takiego gracza.');
   const [player] = state.players.splice(index, 1);
-  // Z pierwszego miejsca gracz wędruje na koniec listy.
+  // The player in the first seat moves to the end of the list.
   state.players.splice(index === 0 ? state.players.length : index - 1, 0, player);
 }
 
@@ -275,7 +275,7 @@ function setSettings(state, { settings, by, now }) {
   if (inLobby) {
     for (const player of state.players) player.stack = player.invested = next.stack;
   } else {
-    // Nowe ustawienia zaczynają liczyć czas od początku.
+    // New settings restart the clock.
     state.clockStart = now ?? null;
     addLog(state, `Od następnego rozdania: ${gameName(next)}, blindy ${next.sb}/${next.bb}`);
   }
@@ -301,7 +301,7 @@ function startHand(state, { now }) {
     street: 0,
     currentBet: bb,
     minRaise: bb,
-    bets: 1, // big blind to pierwszy zakład
+    bets: 1, // the big blind counts as the first bet
     rules: { variant, customName, limit, rounds, sb, bb, ante },
     toAct: null,
     result: null,
@@ -313,7 +313,7 @@ function startHand(state, { now }) {
     addLog(state, `Wszyscy wrzucają ante ${ante}`);
   }
 
-  // We dwóch dealer płaci small blind i zaczyna przed flopem.
+  // Heads-up, the dealer posts the small blind and acts first before the flop.
   const { order } = state.hand;
   const dealer = order.indexOf(state.dealerId);
   const sbSeat = order.length === 2 ? dealer : (dealer + 1) % order.length;
@@ -384,7 +384,7 @@ function raiseTo(state, player, seat, legal, amount) {
   addLog(state, `${player.name}: ${opening ? 'stawia' : 'podbija do'} ${amount}${suffix}`);
 }
 
-// Ante trafia do puli, ale nie liczy się jako zakład w tej rundzie.
+// An ante goes into the pot but does not count as a bet in this round.
 function putChips(state, id, amount, { isAnte = false } = {}) {
   const player = findPlayer(state, id);
   const seat = state.hand.seats[id];
@@ -395,7 +395,7 @@ function putChips(state, id, amount, { isAnte = false } = {}) {
   return paid;
 }
 
-// Szuka następnego gracza. Jeśli nikt nie musi już zagrać, kończy rundę.
+// Finds the next player. Ends the round if nobody has to act anymore.
 function passTurn(state, fromId) {
   const { hand } = state;
   if (liveIds(state).length === 1) return finishWithoutShowdown(state);
@@ -446,7 +446,7 @@ function openShowdown(state) {
   addLog(state, 'Wykładamy karty', 'street');
 }
 
-// Nadwyżka, której nikt nie sprawdził, wraca do gracza.
+// The part of a bet that nobody called goes back to the player.
 function returnUncalled(state) {
   const seats = Object.entries(state.hand.seats).sort(([, a], [, b]) => b.total - a.total);
   const [[topId, top], [, second]] = seats;
@@ -459,7 +459,7 @@ function returnUncalled(state) {
   addLog(state, `${player.name}: wraca ${extra}, nikt nie sprawdził`);
 }
 
-// winners: lista zwycięzców dla każdej puli, np. [['p1'], ['p2', 'p3']]
+// winners: a list of winners for each pot, e.g. [['p1'], ['p2', 'p3']]
 function award(state, { winners }) {
   if (state.phase !== 'showdown') throw new GameError('Ta pula została już rozdana.');
   const payouts = state.hand.pots.map((pot, index) => {
@@ -482,7 +482,7 @@ function payOut(state, payouts) {
   for (const { amount, winners } of payouts) {
     const share = Math.floor(amount / winners.length);
     let oddChips = amount % winners.length;
-    // Niepodzielne żetony dostają gracze najbliżej na lewo od dealera.
+    // Odd chips go to the winners closest to the dealer's left.
     for (const id of [...winners].sort((a, b) => distance(a) - distance(b))) {
       won[id] = (won[id] ?? 0) + share + (oddChips-- > 0 ? 1 : 0);
     }
@@ -516,7 +516,7 @@ function correct(state, { playerId, stack, by }) {
   player.stack = stack;
 }
 
-// ---------- Cofanie ----------
+// ---------- Undo ----------
 
 function saveForUndo(state) {
   const { phase, players, dealerId, handNo, hand, nextLog } = state;
@@ -529,7 +529,7 @@ function undo(state, { by }) {
   const saved = state.undo.pop();
   if (!saved) throw new GameError('Nie ma już czego cofać.');
 
-  // Cofamy tylko żetony. Kto w międzyczasie się dosiadł, zostaje przy stole.
+  // Only chips are rolled back. Anyone who joined in the meantime stays at the table.
   for (const player of state.players) {
     const before = saved.players.find((p) => p.id === player.id);
     if (before) Object.assign(player, { stack: before.stack, invested: before.invested });
@@ -539,7 +539,7 @@ function undo(state, { by }) {
   state.log = state.log.filter((entry) => entry.id < saved.nextLog);
 }
 
-// ---------- Pomocnicze ----------
+// ---------- Helpers ----------
 
 function requirePlayer(state, id) {
   const player = findPlayer(state, id);
@@ -548,7 +548,7 @@ function requirePlayer(state, id) {
 }
 
 function requireHost(state, by) {
-  // by === null oznacza grę na jednym telefonie, gdzie wszystko klika jedna osoba.
+  // by === null means a single-phone game, where one person clicks everything.
   if (by !== null && by !== state.hostId) throw new GameError('To może zrobić tylko gospodarz.');
 }
 

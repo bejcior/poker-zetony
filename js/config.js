@@ -1,6 +1,6 @@
-// Dane projektu Firebase (Ustawienia projektu > Twoje aplikacje > Aplikacja internetowa).
-// Te wartości są publiczne, dostępu do bazy pilnują reguły z pliku database.rules.json.
-// Dopóki apiKey jest pusty, działa tylko gra na jednym telefonie.
+// Firebase project settings (Project settings > Your apps > Web app).
+// These values are public, access is guarded by the rules in database.rules.json.
+// While apiKey is empty, only the single-phone game works.
 export const firebaseConfig = {
   apiKey: '',
   authDomain: '',

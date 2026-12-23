@@ -1,4 +1,4 @@
-// Rysuje kwotę jako stosy żetonów w typowych kolorach nominałów.
+// Draws an amount as stacks of chips in the usual denomination colors.
 
 const CHIPS = [
   [100000, 'gray'], [25000, 'orange'], [5000, 'blue'], [1000, 'yellow'],

@@ -1,7 +1,7 @@
-// Rozliczenie wieczoru: kto komu ile oddaje, w jak najmniejszej liczbie przelewów.
+// Settling up: who pays whom and how much, in as few transfers as possible.
 
 export function chipBalances(state) {
-  // Po zakończonym rozdaniu żetony z puli są już u graczy.
+  // Once a hand is over, the chips from the pot are already with the players.
   const handRunning = state.phase === 'betting' || state.phase === 'showdown';
   return state.players.map((player) => {
     const inPot = handRunning ? (state.hand.seats[player.id]?.total ?? 0) : 0;
@@ -10,7 +10,7 @@ export function chipBalances(state) {
   });
 }
 
-// Zamienia wynik w żetonach na grosze tak, żeby suma nadal wynosiła zero.
+// Converts results from chips to grosze (1/100 PLN) so that they still add up to zero.
 export function toCents(balances, { stack, buyIn }) {
   const centsPerChip = (buyIn * 100) / stack;
   const rows = balances.map((row) => ({ ...row, cents: Math.round(row.net * centsPerChip) }));
@@ -23,8 +23,8 @@ export function toCents(balances, { stack, buyIn }) {
   return rows;
 }
 
-// Każda grupa, która sama wychodzi na zero, oszczędza jeden przelew.
-// Dlatego dzielimy graczy na jak najwięcej takich grup (najwyżej 2^10 kombinacji).
+// Every group that balances out on its own saves one transfer,
+// so the players are split into as many such groups as possible (at most 2^10 combinations).
 export function settle(entries) {
   const people = entries.filter((entry) => entry.amount !== 0);
   const full = (1 << people.length) - 1;

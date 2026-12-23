@@ -1,4 +1,4 @@
-// Spina wszystko razem: adres strony, dane stołu, rysowanie i kliknięcia.
+// Ties everything together: page address, table data, rendering and clicks.
 
 import { applyAction, createTable, findPlayer, GameError, legalActions, upgradeState } from './game.js';
 import { MODES, modeSettings } from './modes.js';
@@ -6,8 +6,8 @@ import { keepAwake, signalYourTurn, toggleSound, unlockSound } from './signals.j
 import { getOnlineStore, hasLocalTable, localStore, onlineReady } from './store.js';
 import { clockText, joinView, lobbyView, messageView, sheetView, startView, tableView } from './views.js';
 
-const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // bez I, O, 0 i 1, bo się mylą
-const LOCAL_CODE = 'TELEFON';
+const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no I, O, 0 or 1, they are easy to mix up
+const LOCAL_CODE = 'DEVICE';
 const NICK_KEY = 'poker-zetony:nick';
 const TAP_GUARD_MS = 400;
 
@@ -18,14 +18,14 @@ const toast = document.querySelector('#toast');
 const ui = {
   store: null,
   code: null,
-  state: undefined, // undefined: ładowanie, null: nie ma takiego stołu
+  state: undefined, // undefined: loading, null: no such table
   online: new Set(),
   connected: true,
   failure: null,
   busy: false,
-  raiseTo: null, // kwota w panelu podbicia, null gdy zamknięty
+  raiseTo: null, // amount in the raise panel, null when closed
   winners: {},
-  proxyTurn: null, // tura, w której gospodarz gra za kogoś
+  proxyTurn: null, // turn in which the host plays for someone else
   sheet: null,
   sheetPlayer: null,
 };
@@ -33,15 +33,15 @@ const ui = {
 let leaveTable = null;
 let panelChangedAt = 0;
 
-// ---------- Kto patrzy na ekran ----------
+// ---------- Who is looking at the screen ----------
 
 const isLocal = () => ui.store === localStore;
 const me = () => (isLocal() ? null : ui.state?.players.find((p) => p.uid === ui.store.uid));
-const actor = () => (isLocal() ? null : me()?.id); // null: gra na jednym telefonie
+const actor = () => (isLocal() ? null : me()?.id); // null: single-phone game
 const isHost = () => isLocal() || (me() && me().id === ui.state.hostId);
 const inviteLink = () => `${location.origin}${location.pathname}#${ui.code}`;
 
-// Oznacza konkretny ruch w konkretnym rozdaniu.
+// Identifies one specific turn in one specific hand.
 const turnKey = (state) => (state?.hand?.toAct ? `${state.handNo}:${state.hand.street}:${state.hand.toAct}:${state.nextLog}` : null);
 
 function controlledPlayer() {
@@ -71,7 +71,7 @@ function context() {
   };
 }
 
-// ---------- Rysowanie ----------
+// ---------- Rendering ----------
 
 function render() {
   const state = ui.state;
@@ -110,7 +110,7 @@ function renderSheet() {
   if (!sheet.open) sheet.showModal();
 }
 
-// Podmienia HTML, ale zostawia to, co ktoś właśnie wpisuje.
+// Replaces the HTML but keeps whatever the user is typing.
 function replaceContent(root, html) {
   const typed = new Map([...root.querySelectorAll('input[id]:not([type="radio"])')]
     .filter((input) => input.value !== input.defaultValue && !input.id.startsWith('raise'))
@@ -135,7 +135,7 @@ function replaceContent(root, html) {
   root.scrollTop = scroll;
 }
 
-// Wybrany tryb i limit nie są polami tekstowymi, więc zapamiętujemy je osobno.
+// The selected mode and limit are not text fields, so they are saved separately.
 function readGameChoice(root) {
   const mode = root.querySelector('[name="variant"]:checked');
   if (!mode) return null;
@@ -155,7 +155,7 @@ function restoreGameChoice(root, { mode, limit, open }) {
   root.querySelector('[data-mode-about]').textContent = MODES[radio.value].about;
 }
 
-// Po wyborze trybu wpisuje jego typowe zasady. Żetonów, wpisowego i blindów nie rusza.
+// Fills in the typical rules of a mode. Leaves chips, buy-in and blinds alone.
 function applyMode(form, variant) {
   const { limit, ante, rounds, levelMinutes } = modeSettings(variant);
   const bigBlind = readInteger(form.elements.bb.value) || 10;
@@ -170,13 +170,13 @@ function showToast(text) {
   clearTimeout(toastTimer);
   toast.textContent = text;
   toast.className = 'visible';
-  // Otwarte okno leży na wierzchu strony, więc komunikat musi być w nim.
+  // An open dialog sits on top of the page, so the message has to go inside it.
   (sheet.open ? sheet : document.body).append(toast);
   toastTimer = setTimeout(() => { toast.className = ''; }, 3500);
 }
 showToast.offline = (isOffline) => document.body.classList.toggle('offline', Boolean(isOffline));
 
-// ---------- Połączenie ze stołem ----------
+// ---------- Table connection ----------
 
 async function openFromAddress() {
   leaveTable?.();
@@ -198,7 +198,7 @@ async function openFromAddress() {
   } else {
     try {
       const store = await getOnlineStore();
-      if (ui.code !== code) return; // ktoś zdążył przejść gdzie indziej
+      if (ui.code !== code) return; // the user has already navigated elsewhere
       ui.store = store;
     } catch (error) {
       if (ui.code === code) ui.failure = error.message;
@@ -254,12 +254,12 @@ async function send(action) {
 
 const play = (move, amount) => send({ type: 'act', playerId: ui.state.hand.toAct, move, amount });
 
-// ---------- Kliknięcia ----------
+// ---------- Clicks ----------
 
 const clicks = {
   home() { location.hash = ''; },
   local() {
-    // Nowy stół na jednym telefonie bierze ustawienia z formularza.
+    // A new single-phone table takes its settings from the form.
     const settings = readSettings(new FormData(screen.querySelector('[data-form="create"]')));
     if (hasLocalTable() && !confirm('Zacząć nowy stół? Poprzedni stół z tego telefonu zniknie.')) return;
     const state = createTable({ code: LOCAL_CODE, settings });
@@ -375,7 +375,7 @@ function closeSheet() {
   render();
 }
 
-// Pokazuje zrozumiały błąd zamiast cichej awarii.
+// Shows a readable error instead of failing silently.
 async function guard(task) {
   try {
     await task();
@@ -387,8 +387,8 @@ async function guard(task) {
 
 document.addEventListener('click', (event) => {
   unlockSound();
-  if (event.target === sheet) return closeSheet(); // dotknięcie tła
-  // Przyciski mogły się podmienić tuż pod palcem. Lepiej pominąć kliknięcie niż przypadkiem spasować.
+  if (event.target === sheet) return closeSheet(); // backdrop tap
+  // Buttons may have just changed under the finger. Skipping a tap beats folding by accident.
   if (event.target.closest('.panel') && performance.now() - panelChangedAt < TAP_GUARD_MS) {
     event.preventDefault();
     return;
@@ -425,7 +425,7 @@ setInterval(() => {
 sheet.addEventListener('cancel', () => { ui.sheet = null; });
 addEventListener('hashchange', openFromAddress);
 
-// ---------- Odczyt pól ----------
+// ---------- Reading fields ----------
 
 function readInteger(text) {
   const clean = String(text ?? '').replace(/\s/g, '');
@@ -446,7 +446,7 @@ function readSettings(data) {
 function readNick(data) {
   const nick = data.get('nick').trim();
   if (!nick) throw new GameError('Wpisz nick.');
-  try { localStorage.setItem(NICK_KEY, nick); } catch { /* tryb prywatny */ }
+  try { localStorage.setItem(NICK_KEY, nick); } catch { /* private mode */ }
   return nick;
 }
 

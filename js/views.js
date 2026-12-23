@@ -1,5 +1,5 @@
-// Ekrany aplikacji. Każda funkcja dostaje dane i zwraca HTML.
-// Przyciski mają atrybut data-do z nazwą akcji, obsługuje je app.js.
+// App screens. Each function takes data and returns HTML.
+// Buttons carry the action name in the data-do attribute, app.js handles them.
 
 import qrcode from '../vendor/qrcode.mjs';
 import { chipStacks } from './chips.js';
@@ -43,7 +43,7 @@ export function startView({ nick, onlineReady, hasLocalTable, busy }) {
     </section>`;
 }
 
-// Wybór gry i jej ustawień. Wspólny dla nowego stołu i zmiany gry w trakcie.
+// Choice of game and its settings. Shared by a new table and changing the game later.
 function gameFields(settings, { started = false } = {}) {
   const field = (id, label, value, mode = 'numeric') => `
     <div><label for="${id}">${label}</label>
@@ -78,7 +78,7 @@ function gameFields(settings, { started = false } = {}) {
     </details>`;
 }
 
-// Np. „Omaha, pot limit, blindy 5/10, ante 5”
+// E.g. "Omaha, pot limit, blindy 5/10, ante 5"
 function rulesSummary(settings, level) {
   const parts = [esc(gameName(settings))];
   if (settings.limit !== 'none') parts.push(LIMITS[settings.limit].toLowerCase());
@@ -111,7 +111,7 @@ export function joinView({ state, nick, online, busy }) {
     </section>`;
 }
 
-// ---------- Poczekalnia ----------
+// ---------- Lobby ----------
 
 export function lobbyView({ state, me, isHost, isLocal, online, link }) {
   const rows = state.players.map((p, index) => `
@@ -167,7 +167,7 @@ function inviteBlock(code, link) {
     </div>`;
 }
 
-// ---------- Stół ----------
+// ---------- Table ----------
 
 function topBar(state, isLocal) {
   return `
@@ -201,7 +201,7 @@ export function tableView(ctx) {
     <footer class="panel">${panel(ctx, street)}</footer>`;
 }
 
-// Zapowiedź wyższych blindów. app.js odświeża ją co kilka sekund.
+// Announces the next blinds. app.js refreshes it every few seconds.
 export function clockText(state) {
   const { next } = currentLevel(state.settings, state.clockStart, Date.now());
   if (!next) return '';
@@ -282,7 +282,7 @@ function actionPanel(ctx, active, street) {
 function raiseButton({ hand }, legal) {
   if (!legal.canRaise) return '';
   const opening = hand.currentBet === 0;
-  // Gdy możliwa jest tylko jedna kwota, nie ma czego wybierać.
+  // When only one amount is possible, there is nothing to choose.
   if (legal.minRaiseTo === legal.maxRaiseTo) {
     const label = legal.canRaiseAllIn ? 'All-in, stawka' : opening ? 'Postaw' : 'Podbij do';
     return button(`${label} ${num(legal.minRaiseTo)}`, legal.canRaiseAllIn ? 'allIn' : 'raiseFixed', { arg: legal.minRaiseTo });
@@ -345,7 +345,7 @@ function donePanel({ state, canPlay }) {
     </div>`;
 }
 
-// ---------- Wysuwane okna ----------
+// ---------- Sheets ----------
 
 export function sheetView(name, ctx) {
   const content = { menu: menuSheet, history: historySheet, settlement: settlementSheet, player: playerSheet, game: gameSheet, invite: inviteSheet }[name](ctx);
